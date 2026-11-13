@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app.dart';
 import '../core/theme.dart';
@@ -668,5 +669,314 @@ class _WorldTabState extends State<WorldTab> with _ExtrasMixin<WorldTab> {
         ),
       ),
     );
+  }
+}
+
+// ---------------- 灵感随笔 ----------------
+
+class NotesTab extends StatefulWidget {
+  const NotesTab({super.key, required this.book});
+
+  final Book book;
+
+  @override
+  State<NotesTab> createState() => _NotesTabState();
+}
+
+class _NotesTabState extends State<NotesTab> with _ExtrasMixin<NotesTab> {
+  String? _tag;
+
+  @override
+  String get bookId => widget.book.id;
+
+  @override
+  void initState() {
+    super.initState();
+    loadExtras();
+  }
+
+  List<String> get _allTags {
+    final set = <String>{};
+    for (final n in extras!.notes) {
+      set.addAll(n.tags);
+    }
+    final list = set.toList()..sort();
+    return list;
+  }
+
+  List<InspirationNote> get _visible {
+    final all = extras!.notes.where((n) => _tag == null || n.tags.contains(_tag)).toList();
+    all.sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+    return all;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (loading) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+    final notes = _visible;
+
+    return Column(
+      children: [
+        if (_allTags.isNotEmpty || extras!.notes.isNotEmpty)
+          SizedBox(
+            height: 46,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+              children: [
+                _chip('全部', _tag == null, () => setState(() => _tag = null)),
+                ..._allTags.map((t) => _chip(t, _tag == t, () => setState(() => _tag = t))),
+              ],
+            ),
+          ),
+        Expanded(
+          child: notes.isEmpty
+              ? EmptyState(
+                  icon: Icons.lightbulb_outline,
+                  title: extras!.notes.isEmpty ? '还没有随笔' : '这个标签下是空的',
+                  description: extras!.notes.isEmpty
+                      ? '灵感来了随手记一句。写作时可以边写边翻，不用切出正文。'
+                      : '换个标签，或者给这条标签添一条新随笔。',
+                  action: FilledButton.icon(
+                    onPressed: () => _edit(context, null),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('记一条'),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 90),
+                  itemCount: notes.length,
+                  itemBuilder: (context, i) => _card(notes[i]),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _chip(String label, bool selected, VoidCallback onTap) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        onSelected: (_) => onTap(),
+        showCheckmark: false,
+        labelStyle: TextStyle(
+          fontSize: 11.5,
+          color: selected ? Colors.white : AppColors.inkSoft,
+        ),
+        selectedColor: AppColors.accent,
+        visualDensity: VisualDensity.compact,
+      ),
+    );
+  }
+
+  Widget _card(InspirationNote n) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: n.pinned ? AppColors.accent.withValues(alpha: 0.45) : AppColors.line,
+          width: 0.7,
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () => _edit(context, n),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      n.text,
+                      maxLines: 6,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13.5, height: 1.75),
+                    ),
+                  ),
+                  PopupMenuButton<String>(
+                    icon: const Icon(Icons.more_vert, size: 17),
+                    padding: EdgeInsets.zero,
+                    onSelected: (v) async {
+                      if (v == 'pin') {
+                        n.pinned = !n.pinned;
+                        setState(() {});
+                        await persist();
+                      } else if (v == 'copy') {
+                        await Clipboard.setData(ClipboardData(text: n.text));
+                        if (mounted) toast(context, '已复制');
+                      } else if (v == 'delete') {
+                        await _delete(n);
+                      } else if (v == 'edit') {
+                        await _edit(context, n);
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(value: 'edit', child: Text('编辑')),
+                      PopupMenuItem(value: 'pin', child: Text(n.pinned ? '取消置顶' : '置顶')),
+                      const PopupMenuItem(value: 'copy', child: Text('复制')),
+                      const PopupMenuItem(value: 'delete', child: Text('删除')),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  if (n.tags.isNotEmpty) ...[
+                    Wrap(
+                      spacing: 4,
+                      children: n.tags
+                          .take(3)
+                          .map((t) => Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: AppColors.accentSoft,
+                                  borderRadius: BorderRadius.circular(3),
+                                ),
+                                child: Text(t,
+                                    style: const TextStyle(
+                                        fontSize: 9.5, color: AppColors.accent, height: 1.5)),
+                              ))
+                          .toList(),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  const Spacer(),
+                  Text(_time(n.updatedAt),
+                      style: const TextStyle(fontSize: 10, color: AppColors.inkSoft)),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _edit(BuildContext context, InspirationNote? note) async {
+    final textCtrl = TextEditingController(text: note?.text ?? '');
+    final tagCtrl = TextEditingController(text: note?.tags.join('、') ?? '');
+    final extraTags = _allTags;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(note == null ? '记一条随笔' : '编辑随笔'),
+        content: SizedBox(
+          width: 460,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: textCtrl,
+                autofocus: true,
+                minLines: 4,
+                maxLines: 9,
+                decoration: const InputDecoration(
+                  hintText: '一个画面、一句对话、一个还没想清楚的转折……',
+                  border: OutlineInputBorder(),
+                ),
+                style: const TextStyle(fontSize: 13.5, height: 1.7),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: tagCtrl,
+                decoration: const InputDecoration(
+                  labelText: '标签',
+                  hintText: '用顿号或逗号分隔，例如：人物、伏笔',
+                  isDense: true,
+                ),
+                style: const TextStyle(fontSize: 12.5),
+              ),
+              if (extraTags.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: extraTags
+                      .map((t) => ActionChip(
+                            label: Text(t, style: const TextStyle(fontSize: 10.5)),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () {
+                              final cur = tagCtrl.text.trim();
+                              if (cur.isEmpty) {
+                                tagCtrl.text = t;
+                              } else if (!cur.contains(t)) {
+                                tagCtrl.text = '$cur、$t';
+                              }
+                            },
+                          ))
+                      .toList(),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
+        ],
+      ),
+    );
+    if (saved != true || !mounted) return;
+    final text = textCtrl.text.trim();
+    if (text.isEmpty) {
+      toast(this.context, '内容不能为空');
+      return;
+    }
+    final tags = tagCtrl.text
+        .split(RegExp(r'[、,，\s]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    setState(() {
+      if (note == null) {
+        extras!.notes.add(InspirationNote(
+          id: '${DateTime.now().microsecondsSinceEpoch}',
+          text: text,
+          tags: tags,
+        ));
+      } else {
+        note
+          ..text = text
+          ..tags = tags
+          ..updatedAt = DateTime.now();
+      }
+    });
+    await persist();
+  }
+
+  Future<void> _delete(InspirationNote n) async {
+    final ok = await confirm(
+      context,
+      title: '删除这条随笔？',
+      message: n.preview,
+      confirm: '删除',
+      danger: true,
+    );
+    if (!ok) return;
+    setState(() => extras!.notes.remove(n));
+    await persist();
+  }
+
+  String _time(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.inMinutes < 1) return '刚刚';
+    if (d.inMinutes < 60) return '${d.inMinutes} 分钟前';
+    if (d.inHours < 24) return '${d.inHours} 小时前';
+    if (d.inDays < 30) return '${d.inDays} 天前';
+    return '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
   }
 }

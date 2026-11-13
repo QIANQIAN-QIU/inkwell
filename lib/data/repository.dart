@@ -142,6 +142,82 @@ class Repository {
     return out;
   }
 
+  // ---------- 章节历史（本机时光机） ----------
+
+  static const historyMaxVersions = 20;
+  static const historyMinInterval = Duration(minutes: 3);
+
+  static String _historyDir(String bookId, String chapterId) =>
+      'history/$bookId/$chapterId';
+
+  /// 按间隔留快照。
+  ///
+  /// 不在每次保存时都写：正文 900ms 就落一次盘，逐次留档会把磁盘打满，
+  /// 也会让「历史」变成一堆只差几个字的版本。默认 3 分钟一份、每章 20 份。
+  static Future<void> saveHistoryIfNeeded(
+    String bookId,
+    String chapterId,
+    String body, {
+    Duration minInterval = historyMinInterval,
+    int maxVersions = historyMaxVersions,
+    bool force = false,
+  }) async {
+    if (body.trim().isEmpty) return;
+    final dir = Store.dir(_historyDir(bookId, chapterId));
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final files = await _historyFiles(bookId, chapterId);
+    if (!force && files.isNotEmpty) {
+      final newest = await files.first.lastModified();
+      if (DateTime.now().difference(newest) < minInterval) return;
+    }
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    await Store.writeText('${_historyDir(bookId, chapterId)}/$stamp.txt', body);
+    final after = await _historyFiles(bookId, chapterId);
+    for (var i = maxVersions; i < after.length; i++) {
+      try {
+        await after[i].delete();
+      } catch (_) {}
+    }
+  }
+
+  static Future<List<File>> _historyFiles(String bookId, String chapterId) async {
+    final dir = Store.dir(_historyDir(bookId, chapterId));
+    if (!await dir.exists()) return const [];
+    final files = await dir
+        .list()
+        .where((e) => e is File && e.path.endsWith('.txt'))
+        .cast<File>()
+        .toList();
+    // 文件名是毫秒时间戳，字符串倒序即时间倒序
+    files.sort((a, b) => b.path.compareTo(a.path));
+    return files;
+  }
+
+  static Future<List<HistoryEntry>> listHistory(String bookId, String chapterId) async {
+    final files = await _historyFiles(bookId, chapterId);
+    final out = <HistoryEntry>[];
+    for (final f in files) {
+      try {
+        final at = await f.lastModified();
+        final text = await f.readAsString();
+        out.add(HistoryEntry(
+          file: f,
+          at: at,
+          length: text.length,
+          preview: HistoryEntry.previewOf(text),
+        ));
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  static Future<String> readHistory(HistoryEntry entry) => entry.file.readAsString();
+
+  static Future<void> deleteHistory(String bookId, String chapterId) =>
+      Store.deleteDir(_historyDir(bookId, chapterId));
+
   // ---------- 备份 ----------
 
   /// 只属于本机、不进备份也不参与同步的东西。
@@ -306,5 +382,25 @@ class DraftInfo {
   String get preview {
     final t = body.replaceAll(RegExp(r'\s+'), ' ').trim();
     return t.length <= 40 ? t : '${t.substring(0, 40)}…';
+  }
+}
+
+/// 一份章节历史快照。
+class HistoryEntry {
+  const HistoryEntry({
+    required this.file,
+    required this.at,
+    required this.length,
+    required this.preview,
+  });
+
+  final File file;
+  final DateTime at;
+  final int length;
+  final String preview;
+
+  static String previewOf(String text) {
+    final t = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return t.length <= 50 ? t : '${t.substring(0, 50)}…';
   }
 }

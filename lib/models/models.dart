@@ -230,26 +230,76 @@ class OutlineItem {
       );
 }
 
+/// 灵感随笔。一本书可以有很多条，按标签归类，
+/// 写作时从编辑器侧栏直接翻，不用退出正文。
+class InspirationNote {
+  String id;
+  String text;
+  List<String> tags;
+  bool pinned;
+  DateTime createdAt;
+  DateTime updatedAt;
+
+  InspirationNote({
+    required this.id,
+    required this.text,
+    List<String>? tags,
+    this.pinned = false,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+  })  : tags = tags ?? <String>[],
+        createdAt = createdAt ?? DateTime.now(),
+        updatedAt = updatedAt ?? DateTime.now();
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'text': text,
+        'tags': tags,
+        'pinned': pinned,
+        'createdAt': createdAt.toIso8601String(),
+        'updatedAt': updatedAt.toIso8601String(),
+      };
+
+  factory InspirationNote.fromJson(Map<String, dynamic> j) => InspirationNote(
+        id: (j['id'] ?? '') as String,
+        text: (j['text'] ?? '') as String,
+        tags: ((j['tags'] as List?) ?? const []).map((e) => '$e').toList(),
+        pinned: j['pinned'] == true,
+        createdAt: DateTime.tryParse((j['createdAt'] ?? '') as String) ?? DateTime.now(),
+        updatedAt: DateTime.tryParse((j['updatedAt'] ?? '') as String) ?? DateTime.now(),
+      );
+
+  String get preview {
+    final t = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return t.length <= 60 ? t : '${t.substring(0, 60)}…';
+  }
+}
+
 class BookExtras {
   List<CharacterCard> characters;
   List<WorldEntry> world;
   List<OutlineItem> outline;
-  /// 灵感 / 桥段备忘，纯文本
+  List<InspirationNote> notes;
+
+  /// 旧版本只有一个纯文本字段，保留它做一次性迁移，不再写入。
   String inspiration;
 
   BookExtras({
     List<CharacterCard>? characters,
     List<WorldEntry>? world,
     List<OutlineItem>? outline,
+    List<InspirationNote>? notes,
     this.inspiration = '',
   })  : characters = characters ?? [],
         world = world ?? [],
-        outline = outline ?? [];
+        outline = outline ?? [],
+        notes = notes ?? [];
 
   Map<String, dynamic> toJson() => {
         'characters': characters.map((e) => e.toJson()).toList(),
         'world': world.map((e) => e.toJson()).toList(),
         'outline': outline.map((e) => e.toJson()).toList(),
+        'notes': notes.map((e) => e.toJson()).toList(),
         'inspiration': inspiration,
       };
 
@@ -263,8 +313,29 @@ class BookExtras {
         outline: ((j['outline'] as List?) ?? const [])
             .map((e) => OutlineItem.fromJson((e as Map).cast<String, dynamic>()))
             .toList(),
+        notes: _notesFrom(j),
         inspiration: (j['inspiration'] ?? '') as String,
       );
+
+  /// 旧数据只有 inspiration 字段：读的时候转成一条随笔，
+  /// 但只在确实没有 notes 时转，避免每次加载都多出一条。
+  static List<InspirationNote> _notesFrom(Map<String, dynamic> j) {
+    final raw = (j['notes'] as List?) ?? const [];
+    if (raw.isNotEmpty) {
+      return raw
+          .map((e) => InspirationNote.fromJson((e as Map).cast<String, dynamic>()))
+          .toList();
+    }
+    final legacy = (j['inspiration'] ?? '') as String;
+    if (legacy.trim().isEmpty) return [];
+    return [
+      InspirationNote(
+        id: 'legacy-note',
+        text: legacy,
+        tags: const ['旧版随笔'],
+      ),
+    ];
+  }
 }
 
 /// ---------------- 统计 ----------------

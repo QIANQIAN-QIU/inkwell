@@ -3,10 +3,12 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../core/txt_import.dart';
 import '../core/wordcount.dart';
 import '../data/repository.dart';
 import '../data/store.dart';
 import '../data/sync_service.dart';
+import '../data/trash.dart';
 import '../models/models.dart';
 
 /// 全局状态：书库、统计、偏好、同步。
@@ -78,10 +80,14 @@ class AppState extends ChangeNotifier {
     await _persist();
   }
 
+  /// 删书进回收站：目录整体搬到 trash/books/，结构存进索引，
+  /// 30 天内都能连卷章一起恢复。
   Future<void> deleteBook(String bookId) async {
+    final book = bookById(bookId);
+    if (book == null) return;
+    await TrashStore.putBook(book);
     books.removeWhere((b) => b.id == bookId);
     _extrasCache.remove(bookId);
-    await Store.deleteBookDir(bookId);
     await _persist();
   }
 
@@ -103,13 +109,12 @@ class AppState extends ChangeNotifier {
 
   Future<void> deleteVolume(String bookId, String volumeId) async {
     final book = bookById(bookId)!;
-    final idx = book.volumes.indexWhere((e) => e.id == volumeId);
-    if (idx < 0) return;
-    for (final c in book.volumes[idx].chapters) {
-      await Store.deleteRelative(Store.chapterPath(bookId, c.id));
-      await Repository.clearDraft(bookId, c.id);
+    final v = book.volumes.where((e) => e.id == volumeId).firstOrNull;
+    if (v == null) return;
+    for (final c in [...v.chapters]) {
+      await _trashChapter(book, v, c);
     }
-    book.volumes.removeAt(idx);
+    book.volumes.removeWhere((e) => e.id == volumeId);
     await _persist();
   }
 
@@ -134,17 +139,81 @@ class AppState extends ChangeNotifier {
     await _persist();
   }
 
+  /// 删除章节 = 放进回收站，正文与元信息都留着，能原样恢复。
   Future<void> deleteChapter(Book book, String chapterId) async {
+    Volume? target;
+    ChapterMeta? chapter;
     for (final v in book.volumes) {
-      final i = v.chapters.indexWhere((e) => e.id == chapterId);
-      if (i >= 0) {
-        v.chapters.removeAt(i);
-        break;
+      for (final c in v.chapters) {
+        if (c.id == chapterId) {
+          target = v;
+          chapter = c;
+        }
       }
     }
-    await Store.deleteRelative(Store.chapterPath(book.id, chapterId));
-    await Repository.clearDraft(book.id, chapterId);
+    if (target == null || chapter == null) return;
+    await _trashChapter(book, target, chapter);
+    target.chapters.removeWhere((e) => e.id == chapterId);
     await _persist();
+  }
+
+  Future<void> _trashChapter(Book book, Volume volume, ChapterMeta chapter) async {
+    final body = await Store.readChapter(book.id, chapter.id);
+    await TrashStore.putChapter(
+      bookId: book.id,
+      bookTitle: book.title,
+      volumeId: volume.id,
+      volumeTitle: volume.title,
+      chapter: chapter,
+      body: body,
+    );
+    await Store.deleteRelative(Store.chapterPath(book.id, chapter.id));
+    await Repository.clearDraft(book.id, chapter.id);
+  }
+
+  // ---------------- 回收站 ----------------
+
+  Future<List<TrashEntry>> trashItems() async {
+    await TrashStore.purgeExpired();
+    return TrashStore.load();
+  }
+
+  Future<String> restoreTrash(TrashEntry entry) async {
+    final msg = await TrashStore.restore(entry, books);
+    await _persist();
+    notifyListeners();
+    return msg;
+  }
+
+  Future<void> purgeTrash(TrashEntry entry) async {
+    await TrashStore.purge(entry);
+    notifyListeners();
+  }
+
+  Future<void> clearTrash() async {
+    await TrashStore.clear();
+    notifyListeners();
+  }
+
+  /// 导入整卷章节。
+  ///
+  /// 刻意不走 [saveBody]：导入的字数属于「存量」，记进今日统计
+  /// 会把打卡数据刷成假的。这里只写正文与索引。
+  Future<int> importChapters(Book book, String volumeId, List<ImportedChapter> chapters) async {
+    final volume = book.volumes.where((e) => e.id == volumeId).firstOrNull;
+    if (volume == null || chapters.isEmpty) return 0;
+    for (final c in chapters) {
+      final ch = ChapterMeta(
+        id: Repository.newId(),
+        title: c.title.trim().isEmpty ? '未命名' : c.title.trim(),
+        words: TextCounter.count(c.body, countPunctuation: prefs.countPunctuation),
+      );
+      volume.chapters.add(ch);
+      await Store.writeChapter(book.id, ch.id, c.body);
+    }
+    book.updatedAt = DateTime.now();
+    await _persist();
+    return chapters.length;
   }
 
   Future<void> moveChapter(Book book, String chapterId, int direction) async {
@@ -186,6 +255,11 @@ class AppState extends ChangeNotifier {
   Future<String> loadBody(String bookId, String chapterId) =>
       Store.readChapter(bookId, chapterId);
 
+  Future<List<HistoryEntry>> chapterHistory(String bookId, String chapterId) =>
+      Repository.listHistory(bookId, chapterId);
+
+  Future<String> readHistory(HistoryEntry entry) => Repository.readHistory(entry);
+
   /// 保存正文，并把字数变化计入今日统计。
   Future<void> saveBody(Book book, String chapterId, String body) async {
     final ch = _findChapter(book, chapterId);
@@ -196,6 +270,8 @@ class AppState extends ChangeNotifier {
     ch.updatedAt = DateTime.now();
     book.updatedAt = DateTime.now();
     await Store.writeChapter(book.id, chapterId, body);
+    // 历史快照按间隔留，不阻塞这次的保存
+    unawaited(Repository.saveHistoryIfNeeded(book.id, chapterId, body));
     if (delta != 0) {
       stats.addWords(DateTime.now(), delta);
       await Repository.saveStats(stats);

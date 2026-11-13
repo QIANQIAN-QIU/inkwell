@@ -491,6 +491,7 @@ class _SyncBlockState extends State<_SyncBlock> {
       if (pick == 'push') {
         await state.syncPush();
       } else if (pick == 'pull') {
+        if (!mounted) return;
         final ok = await confirm(
           context,
           title: '确认用云端覆盖本机？',

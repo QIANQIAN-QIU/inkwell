@@ -9,6 +9,7 @@ import 'book_page.dart';
 import 'search_page.dart';
 import 'common.dart';
 import 'settings_page.dart';
+import 'trash_page.dart';
 
 class ShelfPage extends StatefulWidget {
   const ShelfPage({super.key});
@@ -173,6 +174,13 @@ class _ShelfPageState extends State<ShelfPage> {
           tooltip: '搜索正文',
           onPressed: () => openSearch(context),
           icon: const Icon(Icons.search, size: 21),
+        ),
+        IconButton(
+          tooltip: '回收站',
+          onPressed: () => Navigator.of(
+            context,
+          ).push(MaterialPageRoute(builder: (_) => const TrashPage())),
+          icon: const Icon(Icons.delete_outline, size: 21),
         ),
         IconButton(
           tooltip: '同步与备份',

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../app.dart';
 import '../core/theme.dart';
 import '../core/wordcount.dart';
+import '../data/repository.dart';
 import '../data/store.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
@@ -459,6 +460,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               const PopupMenuItem(value: 'reformat', child: Text('一键排版')),
               const PopupMenuItem(value: 'done', child: Text('标记完成 / 取消')),
               const PopupMenuItem(value: 'export', child: Text('导出本章')),
+              const PopupMenuItem(value: 'history', child: Text('历史版本')),
               const PopupMenuItem(value: 'focus', child: Text('专注模式')),
             ],
           ),
@@ -708,7 +710,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       width: 320,
       child: SafeArea(
         child: DefaultTabController(
-          length: 3,
+          length: 4,
           child: Column(
             children: [
               const Padding(
@@ -729,7 +731,12 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                 indicatorSize: TabBarIndicatorSize.label,
                 labelStyle: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                 unselectedLabelStyle: TextStyle(fontSize: 12.5),
-                tabs: [Tab(text: '人物'), Tab(text: '设定'), Tab(text: '大纲')],
+                tabs: [
+                  Tab(text: '人物'),
+                  Tab(text: '设定'),
+                  Tab(text: '大纲'),
+                  Tab(text: '随笔'),
+                ],
               ),
               Expanded(
                 child: extras == null
@@ -774,6 +781,18 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                               );
                             },
                           ),
+                          _refList(
+                            count: extras.notes.length,
+                            empty: '还没有随笔，去作品页记一条',
+                            builder: (i) {
+                              final n = extras.notes[i];
+                              return _refTile(
+                                n.preview,
+                                n.tags.isEmpty ? '点一下插入正文' : '${n.tags.join(' · ')} · 点一下插入正文',
+                                onTap: () => _insertNote(n.text),
+                              );
+                            },
+                          ),
                         ],
                       ),
               ),
@@ -802,8 +821,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _refTile(String title, String detail) {
-    return Container(
+  Widget _refTile(String title, String detail, {VoidCallback? onTap}) {
+    final body = Container(
       padding: const EdgeInsets.all(11),
       decoration: BoxDecoration(
         color: AppColors.surface,
@@ -827,6 +846,29 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         ],
       ),
     );
+    if (onTap == null) return body;
+    return InkWell(
+      borderRadius: BorderRadius.circular(9),
+      onTap: onTap,
+      child: body,
+    );
+  }
+
+  /// 把一条随笔按正文格式插到光标处（两个全角缩进 + 换行）。
+  void _insertNote(String text) {
+    final raw = _controller.text;
+    final sel = _controller.selection;
+    final start = sel.isValid ? sel.start : raw.length;
+    final end = sel.isValid ? sel.end : raw.length;
+    final prefix = start > 0 && !raw.substring(0, start).endsWith('\n') ? '\n' : '';
+    final insert = '$prefix　　${text.replaceAll('\n', '\n　　')}\n';
+    _controller.value = TextEditingValue(
+      text: raw.replaceRange(start, end, insert),
+      selection: TextSelection.collapsed(offset: start + insert.length),
+    );
+    Navigator.of(context).maybePop();
+    _focus.requestFocus();
+    toast(context, '已插入随笔');
   }
 
   // ---------------- 查找替换 ----------------
@@ -1241,9 +1283,150 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         if (mounted) toast(context, ch.status == 'done' ? '已标记完成' : '已改回未完成');
       case 'export':
         await _exportChapter();
+      case 'history':
+        await _openHistory();
       case 'focus':
         setState(() => _immersive = true);
     }
+  }
+
+  /// 历史版本：每 3 分钟留一份，恢复前先把「现在」也存进历史，
+  /// 这样「恢复错了」本身还能再被恢复回来。
+  Future<void> _openHistory() async {
+    final state = _state;
+    if (state == null) return;
+    await _flush(force: true);
+    if (!mounted) return;
+    final list = await state.chapterHistory(widget.bookId, widget.chapterId);
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.paper,
+      builder: (ctx) => SafeArea(
+        child: SizedBox(
+          height: 440,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 10, 6),
+                child: Row(
+                  children: [
+                    const Icon(Icons.history, size: 18, color: AppColors.accent),
+                    const SizedBox(width: 6),
+                    const Text('历史版本',
+                        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                    const SizedBox(width: 8),
+                    Text('${list.length} 份 · 每 3 分钟自动留一份',
+                        style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
+                    const Spacer(),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: list.isEmpty
+                    ? const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Text(
+                            '还没有历史版本。\n继续写几分钟，系统会按间隔自动留一份；\n这里不会记录每一次敲键。',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 12.5, height: 1.8, color: AppColors.inkSoft),
+                          ),
+                        ),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
+                        itemCount: list.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (_, i) {
+                          final h = list[i];
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(9),
+                            onTap: () => _restoreHistory(ctx, h),
+                            child: Container(
+                              padding: const EdgeInsets.all(11),
+                              decoration: BoxDecoration(
+                                color: AppColors.surface,
+                                borderRadius: BorderRadius.circular(9),
+                                border: Border.all(color: AppColors.line, width: 0.7),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Text(_historyTime(h.at),
+                                          style: const TextStyle(
+                                              fontSize: 12, fontWeight: FontWeight.w600)),
+                                      const SizedBox(width: 8),
+                                      Text('${h.length} 字符',
+                                          style: const TextStyle(
+                                              fontSize: 10.5, color: AppColors.inkSoft)),
+                                      const Spacer(),
+                                      const Text('点击恢复',
+                                          style: TextStyle(
+                                              fontSize: 10, color: AppColors.accent)),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(h.preview,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontSize: 11.5, height: 1.55, color: AppColors.inkSoft)),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _restoreHistory(BuildContext sheetContext, HistoryEntry entry) async {
+    final state = _state;
+    if (state == null) return;
+    final ok = await confirm(
+      sheetContext,
+      title: '恢复到这个版本？',
+      message: '当前正文会先存成一份新的历史版本，恢复后仍可再找回。',
+      confirm: '恢复',
+    );
+    if (!ok) return;
+    await Repository.saveHistoryIfNeeded(
+      widget.bookId,
+      widget.chapterId,
+      _controller.text,
+      force: true,
+    );
+    final text = await state.readHistory(entry);
+    if (!mounted) return;
+    _controller.text = text;
+    _controller.selection = TextSelection.collapsed(offset: text.length);
+    await _flush(force: true);
+    if (!mounted) return;
+    if (sheetContext.mounted) Navigator.pop(sheetContext);
+    toast(context, '已恢复');
+  }
+
+  String _historyTime(DateTime t) {
+    final d = DateTime.now().difference(t);
+    String two(int v) => v.toString().padLeft(2, '0');
+    final clock = '${two(t.hour)}:${two(t.minute)}';
+    if (d.inMinutes < 60) return '${d.inMinutes} 分钟前 · $clock';
+    if (d.inHours < 24) return '${d.inHours} 小时前 · $clock';
+    return '${t.month} 月 ${t.day} 日 $clock';
   }
 
   Future<void> _jumpChapter(int direction) async {

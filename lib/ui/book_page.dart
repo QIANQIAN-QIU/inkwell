@@ -11,6 +11,7 @@ import '../state/app_state.dart';
 import 'book_tabs.dart';
 import 'common.dart';
 import 'editor_page.dart';
+import 'import_page.dart';
 import 'search_page.dart';
 
 class BookPage extends StatefulWidget {
@@ -23,7 +24,7 @@ class BookPage extends StatefulWidget {
 }
 
 class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 4, vsync: this);
+  late final TabController _tabs = TabController(length: 5, vsync: this);
 
   @override
   void dispose() {
@@ -62,7 +63,8 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
         ],
         bottom: TabBar(
           controller: _tabs,
-          isScrollable: false,
+          isScrollable: true,
+          tabAlignment: TabAlignment.start,
           labelColor: AppColors.accent,
           unselectedLabelColor: AppColors.inkSoft,
           indicatorColor: AppColors.accent,
@@ -74,6 +76,7 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
             Tab(text: '大纲'),
             Tab(text: '人物'),
             Tab(text: '设定'),
+            Tab(text: '随笔'),
           ],
         ),
       ),
@@ -88,6 +91,7 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
                 OutlineTab(book: book),
                 CharactersTab(book: book),
                 WorldTab(book: book),
+                NotesTab(book: book),
               ],
             ),
           ),
@@ -182,6 +186,17 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
                 if (name != null && name.trim().isNotEmpty) {
                   state.addVolume(book.id, name.trim());
                 }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.upload_file_outlined),
+              title: const Text('导入 TXT'),
+              subtitle: const Text('按章节标题自动拆分，导进指定卷'),
+              onTap: () {
+                Navigator.pop(ctx);
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => ImportPage(book: book)),
+                );
               },
             ),
             ListTile(
