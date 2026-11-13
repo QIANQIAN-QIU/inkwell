@@ -487,9 +487,6 @@ class EditorPrefs {
   /// 中文与数字/英文之间自动加空格
   bool spaceBetweenCnEn;
 
-  /// 段落聚焦：当前段之外整体变淡
-  bool paragraphFocus;
-
   /// 编辑区背景网格线
   bool gridLines;
 
@@ -529,7 +526,6 @@ class EditorPrefs {
     this.blankLineBetweenParagraphs = false,
     this.autoPairPunctuation = false,
     this.spaceBetweenCnEn = false,
-    this.paragraphFocus = false,
     this.gridLines = false,
     this.typingEffect = false,
     this.autoMarkCards = true,
@@ -555,7 +551,6 @@ class EditorPrefs {
         'blankLineBetweenParagraphs': blankLineBetweenParagraphs,
         'autoPairPunctuation': autoPairPunctuation,
         'spaceBetweenCnEn': spaceBetweenCnEn,
-        'paragraphFocus': paragraphFocus,
         'gridLines': gridLines,
         'typingEffect': typingEffect,
         'autoMarkCards': autoMarkCards,
@@ -581,7 +576,6 @@ class EditorPrefs {
         blankLineBetweenParagraphs: j['blankLineBetweenParagraphs'] == true,
         autoPairPunctuation: j['autoPairPunctuation'] == true,
         spaceBetweenCnEn: j['spaceBetweenCnEn'] == true,
-        paragraphFocus: j['paragraphFocus'] == true,
         gridLines: j['gridLines'] == true,
         typingEffect: j['typingEffect'] == true,
         autoMarkCards: j['autoMarkCards'] != false,

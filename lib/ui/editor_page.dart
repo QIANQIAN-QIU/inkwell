@@ -113,7 +113,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         .toList();
     _controller.words = state.sensitiveWords;
     _controller.markCards = _prefs.autoMarkCards;
-    _controller.paragraphFocus = _prefs.paragraphFocus;
 
     final body = await state.loadBody(widget.bookId, widget.chapterId);
     _styles = await state.loadChapterStyles(widget.bookId, widget.chapterId);
@@ -952,17 +951,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           padding: const EdgeInsets.only(bottom: 6),
           child: Text('本次专注 ${formatDuration(_sessionSeconds)}',
               style: TextStyle(fontSize: 11, color: _palette.faint)),
-        ),
-        SwitchListTile.adaptive(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: Text('聚焦模式', style: TextStyle(fontSize: 13, color: _palette.text)),
-          value: _prefs.paragraphFocus,
-          activeThumbColor: _palette.caret,
-          onChanged: (v) {
-            _updatePrefs((p) => p.paragraphFocus = v);
-            _controller.paragraphFocus = v;
-          },
         ),
         Wrap(
           spacing: 6,
@@ -2041,10 +2029,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                       (v) => _prefs.autoPairPunctuation = v),
                   sw('中英文之间加空格', '「他说OK」变成「他说 OK」', _prefs.spaceBetweenCnEn,
                       (v) => _prefs.spaceBetweenCnEn = v),
-                  sw('段落聚焦', '当前段之外整体变淡', _prefs.paragraphFocus, (v) {
-                    _prefs.paragraphFocus = v;
-                    _controller.paragraphFocus = v;
-                  }),
                   sw('背景网格线', '按行距画横线', _prefs.gridLines, (v) => _prefs.gridLines = v),
                   sw('标记人物卡姓名', '正文里的角色名加虚线下划线', _prefs.autoMarkCards, (v) {
                     _prefs.autoMarkCards = v;
@@ -3049,7 +3033,7 @@ class _WriteFormatter extends TextInputFormatter {
   }
 }
 
-/// 带标注的输入控制器：敏感词、人物卡姓名、段落聚焦都在这里合成。
+/// 带标注的输入控制器：敏感词、人物卡姓名、选区内样式都在这里合成。
 ///
 /// 只用一个 TextSpan 树，而不是叠几层 Widget —— 叠层会让光标、
 /// 选区和输入法候选框全部错位。
@@ -3060,7 +3044,6 @@ class _SensitiveController extends TextEditingController {
   List<String> cardNames = const [];
   List<RichSpan> richSpans = const [];
   bool markCards = true;
-  bool paragraphFocus = false;
   Color highlight = const Color(0x2EE06A5E);
   Color cardColor = const Color(0xFF8A6A3B);
 
@@ -3113,16 +3096,6 @@ class _SensitiveController extends TextEditingController {
           from = i + name.length;
         }
       }
-    }
-
-    final caret = value.selection.isValid ? value.selection.baseOffset : -1;
-    if (paragraphFocus && caret >= 0 && caret <= text.length) {
-      final start = text.lastIndexOf('\n', caret == 0 ? 0 : caret - 1) + 1;
-      var end = text.indexOf('\n', caret);
-      if (end < 0) end = text.length;
-      final dimColor = (style?.color ?? Colors.black).withValues(alpha: 0.28);
-      if (start > 0) ranges.add(_MarkRange(0, start, color: dimColor));
-      if (end < text.length) ranges.add(_MarkRange(end, text.length, color: dimColor));
     }
 
     if (ranges.isEmpty) return TextSpan(text: text, style: style);

@@ -126,12 +126,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 onChanged: (v) => state.updatePrefs((p) => p.spaceBetweenCnEn = v),
               ),
               _switch(
-                title: '段落聚焦',
-                subtitle: '当前段之外整体变淡',
-                value: state.prefs.paragraphFocus,
-                onChanged: (v) => state.updatePrefs((p) => p.paragraphFocus = v),
-              ),
-              _switch(
                 title: '背景网格线',
                 subtitle: '按行距画横线，接近稿纸',
                 value: state.prefs.gridLines,
