@@ -43,8 +43,11 @@ class PageHeader extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     subtitle!,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 12.5,
+                      height: 1.45,
                       color: AppColors.inkSoft,
                     ),
                   ),

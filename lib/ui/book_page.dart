@@ -16,16 +16,20 @@ import 'import_page.dart';
 import 'search_page.dart';
 
 class BookPage extends StatefulWidget {
-  const BookPage({super.key, required this.bookId});
+  const BookPage({super.key, required this.bookId, this.initialTab = 0});
 
   final String bookId;
+
+  /// 0 目录 / 1 大纲 / 2 人物 / 3 设定 / 4 随笔
+  final int initialTab;
 
   @override
   State<BookPage> createState() => _BookPageState();
 }
 
 class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 5, vsync: this);
+  late final TabController _tabs =
+      TabController(length: 5, vsync: this, initialIndex: widget.initialTab.clamp(0, 4));
 
   @override
   void dispose() {

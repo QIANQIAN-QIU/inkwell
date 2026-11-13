@@ -5,8 +5,12 @@ import '../core/theme.dart';
 import '../core/wordcount.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
+import '../core/book_export.dart';
 import 'book_info_dialog.dart';
 import 'book_page.dart';
+import 'editor_page.dart';
+import 'import_page.dart';
+import 'materials_page.dart';
 import 'search_page.dart';
 import 'common.dart';
 import 'settings_page.dart';
@@ -22,6 +26,7 @@ class ShelfPage extends StatefulWidget {
 class _ShelfPageState extends State<ShelfPage> {
   String _query = '';
   bool _searching = false;
+  bool _listMode = true;
 
   @override
   Widget build(BuildContext context) {
@@ -37,14 +42,16 @@ class _ShelfPageState extends State<ShelfPage> {
 
     return Scaffold(
       backgroundColor: AppColors.paper,
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: books.isEmpty
+          ? null
+          : FloatingActionButton.extended(
         onPressed: () => _createBook(context),
         backgroundColor: AppColors.accent,
         foregroundColor: Colors.white,
         elevation: 2,
-        icon: const Icon(Icons.add, size: 20),
-        label: const Text('新建作品', style: TextStyle(fontSize: 13.5)),
-      ),
+              icon: const Icon(Icons.add, size: 20),
+              label: const Text('新建作品', style: TextStyle(fontSize: 13.5)),
+            ),
       body: SafeArea(
         child: PageWidth(
           child: CustomScrollView(
@@ -138,27 +145,42 @@ class _ShelfPageState extends State<ShelfPage> {
                   ),
                 ),
               ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(22, 0, 22, 96),
-                sliver: SliverLayoutBuilder(
-                  builder: (context, constraints) {
-                    final w = constraints.crossAxisExtent;
-                    final count = (w / 170).floor().clamp(2, 8);
-                    return SliverGrid(
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: count,
-                        mainAxisSpacing: 20,
-                        crossAxisSpacing: 18,
-                        childAspectRatio: 0.56,
+              if (_listMode)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(22, 0, 22, 96),
+                  sliver: SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (context, i) => _BookRow(
+                        book: filtered[i],
+                        onOpen: () => _openBook(context, filtered[i]),
+                        onMenu: () => _bookMenuSheet(context, state, filtered[i]),
                       ),
-                      delegate: SliverChildBuilderDelegate(
-                        (context, i) => _BookTile(book: filtered[i]),
-                        childCount: filtered.length,
-                      ),
-                    );
-                  },
+                      childCount: filtered.length,
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(22, 0, 22, 96),
+                  sliver: SliverLayoutBuilder(
+                    builder: (context, constraints) {
+                      final w = constraints.crossAxisExtent;
+                      final count = (w / 170).floor().clamp(2, 8);
+                      return SliverGrid(
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: count,
+                          mainAxisSpacing: 20,
+                          crossAxisSpacing: 18,
+                          childAspectRatio: 0.56,
+                        ),
+                        delegate: SliverChildBuilderDelegate(
+                          (context, i) => _BookTile(book: filtered[i]),
+                          childCount: filtered.length,
+                        ),
+                      );
+                    },
+                  ),
                 ),
-              ),
             ],
           ],
         ),
@@ -169,30 +191,103 @@ class _ShelfPageState extends State<ShelfPage> {
 
   Widget _header(BuildContext context, AppState state) {
     final totalWords = state.books.fold<int>(0, (s, b) => s + b.words);
+    final compact = MediaQuery.sizeOf(context).width < 600;
     return PageHeader(
       title: '书架',
       subtitle: '${state.books.length} 部作品 · 累计 ${shortNumber(totalWords)} 字',
+      padding: EdgeInsets.fromLTRB(compact ? 18 : 22, compact ? 16 : 22, compact ? 8 : 22, 12),
       actions: [
         IconButton(
           tooltip: '搜索正文',
           onPressed: () => openSearch(context),
           icon: const Icon(Icons.search, size: 21),
+          visualDensity: VisualDensity.compact,
         ),
+        if (!compact)
+          IconButton(
+            tooltip: _listMode ? '卡片模式' : '书架模式',
+            onPressed: () => setState(() => _listMode = !_listMode),
+            icon: Icon(_listMode ? Icons.grid_view : Icons.view_list_outlined, size: 20),
+            visualDensity: VisualDensity.compact,
+          ),
+        if (!compact)
+          IconButton(
+            tooltip: '写作素材',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const MaterialsPage()),
+            ),
+            icon: const Icon(Icons.local_library_outlined, size: 21),
+            visualDensity: VisualDensity.compact,
+          ),
         IconButton(
           tooltip: '回收站',
-          onPressed: () => Navigator.of(
-            context,
-          ).push(MaterialPageRoute(builder: (_) => const TrashPage())),
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const TrashPage()),
+          ),
           icon: const Icon(Icons.delete_outline, size: 21),
+          visualDensity: VisualDensity.compact,
         ),
         IconButton(
           tooltip: '同步与备份',
-          onPressed: () => Navigator.of(
-            context,
-          ).push(MaterialPageRoute(builder: (_) => const SettingsPage())),
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const SettingsPage()),
+          ),
           icon: const Icon(Icons.cloud_download_outlined, size: 21),
+          visualDensity: VisualDensity.compact,
         ),
+        if (compact)
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_horiz, size: 21),
+            tooltip: '更多',
+            onSelected: (v) async {
+              if (v == 'mode') {
+                setState(() => _listMode = !_listMode);
+              } else if (v == 'material') {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const MaterialsPage()),
+                );
+              } else if (v == 'import') {
+                await _pickBookToImport(context, state);
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(value: 'mode', child: Text(_listMode ? '卡片模式' : '书架模式')),
+              const PopupMenuItem(value: 'material', child: Text('写作素材')),
+              const PopupMenuItem(value: 'import', child: Text('导入书籍')),
+            ],
+          ),
       ],
+    );
+  }
+
+  Future<void> _pickBookToImport(BuildContext context, AppState state) async {
+    if (state.books.isEmpty) {
+      toast(context, '先建一本书');
+      return;
+    }
+    final book = await showModalBottomSheet<Book>(
+      context: context,
+      backgroundColor: AppColors.paper,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 10),
+              child: Text('导入到哪本书', style: TextStyle(fontSize: 12.5, color: AppColors.inkSoft)),
+            ),
+            ...state.books.map((b) => ListTile(
+                  leading: const Icon(Icons.menu_book_outlined, size: 19),
+                  title: Text(b.title),
+                  onTap: () => Navigator.pop(ctx, b),
+                )),
+          ],
+        ),
+      ),
+    );
+    if (book == null || !context.mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => ImportPage(book: book)),
     );
   }
 
@@ -213,6 +308,149 @@ class _ShelfPageState extends State<ShelfPage> {
         },
       ),
     );
+  }
+
+  void _openBook(BuildContext context, Book book) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => BookPage(bookId: book.id)));
+  }
+
+  /// 对齐原版的「编辑书籍」菜单：先说怎么开始写，再说管理和危险操作。
+  Future<void> _bookMenuSheet(BuildContext context, AppState state, Book book) async {
+    final flat = state.flatChapters(book);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.paper,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Text('编辑书籍',
+                  style: TextStyle(fontSize: 12.5, color: AppColors.inkSoft)),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined, size: 19),
+              title: const Text('开始码字'),
+              onTap: () {
+                Navigator.pop(ctx);
+                if (flat.isEmpty) {
+                  _openBook(context, book);
+                  return;
+                }
+                Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => EditorPage(bookId: book.id, chapterId: flat.first.id),
+                ));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.format_list_bulleted, size: 19),
+              title: const Text('章节列表'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _openBook(context, book);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.info_outline, size: 19),
+              title: const Text('书籍信息'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await _editBookInfo(context, state, book);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.upload_outlined, size: 19),
+              title: const Text('导出本书'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                final file = await exportBookTxt(state, book);
+                if (context.mounted) toast(context, '已导出：${file.path}');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, size: 19, color: AppColors.danger),
+              title: const Text('删除书籍', style: TextStyle(color: AppColors.danger)),
+              onTap: () async {
+                Navigator.pop(ctx);
+                final ok = await confirm(context,
+                    title: '删除《${book.title}》？',
+                    message: '会移进回收站，30 天内可以恢复。',
+                    confirm: '删除',
+                    danger: true);
+                if (ok) await state.deleteBook(book.id);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, size: 19),
+              title: const Text('章节回收站'),
+              onTap: () {
+                Navigator.pop(ctx);
+                Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TrashPage()));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.tag, size: 19),
+              title: const Text('添加标签'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await _editTags(context, state, book);
+              },
+            ),
+            const SizedBox(height: 4),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            const SizedBox(height: 4),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _editBookInfo(BuildContext context, AppState state, Book book) async {
+    final r = await showBookInfoDialog(context, book: book);
+    if (r == null) return;
+    await state.updateBook(
+      book,
+      title: r.title,
+      channel: r.channel,
+      genre: r.genre,
+      synopsis: r.synopsis,
+      tags: r.tags,
+      targetWords: r.targetWords,
+      coverPath: r.coverPath,
+    );
+  }
+
+  Future<void> _editTags(BuildContext context, AppState state, Book book) async {
+    final ctrl = TextEditingController(text: book.tags.join('、'));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('添加标签'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: '用顿号分隔，最多 5 个',
+            isDense: true,
+          ),
+          style: const TextStyle(fontSize: 13),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final tags = ctrl.text
+        .split(RegExp(r'[、,，\s]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .take(5)
+        .toList();
+    await state.updateBook(book, tags: tags);
   }
 
   Future<void> _createBook(BuildContext context) async {
@@ -337,6 +575,82 @@ class _BookTile extends StatelessWidget {
             ),
             const SizedBox(height: 8),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 书架列表模式的一行：封面 + 书名 + 最近章节 + 更新时间 + 更多。
+class _BookRow extends StatelessWidget {
+  const _BookRow({required this.book, required this.onOpen, required this.onMenu});
+
+  final Book book;
+  final VoidCallback onOpen;
+  final VoidCallback onMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final last = book.lastChapter;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: InkWell(
+        onTap: onOpen,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 2),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              BookCover(
+                title: book.title,
+                seed: book.coverSeed,
+                width: 62,
+                radius: 5,
+                imagePath: book.coverPath,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(book.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 4),
+                    Text(
+                      last == null ? '还没有章节' : '${last.title} · ${last.words} 字',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: AppColors.inkSoft),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${book.updatedAt.year}-${book.updatedAt.month.toString().padLeft(2, '0')}-'
+                      '${book.updatedAt.day.toString().padLeft(2, '0')} '
+                      '${book.updatedAt.hour.toString().padLeft(2, '0')}:'
+                      '${book.updatedAt.minute.toString().padLeft(2, '0')} 更新',
+                      style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft),
+                    ),
+                    if (book.tags.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(book.tags.map((e) => '#$e').join(' '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 10, color: AppColors.accent)),
+                    ],
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.more_horiz, size: 19),
+                onPressed: onMenu,
+                visualDensity: VisualDensity.compact,
+                color: AppColors.inkSoft,
+              ),
+            ],
+          ),
         ),
       ),
     );

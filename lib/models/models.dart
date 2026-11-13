@@ -505,6 +505,18 @@ class EditorPrefs {
   /// 自定义字体文件路径（空则用内置字体）
   String customFontPath;
 
+  /// 对齐：left / center / right
+  String textAlign;
+
+  /// 稿费单价（元/千字）
+  double royaltyPerK;
+
+  /// 编辑区背景图路径（空则用底色）
+  String editorBgPath;
+
+  /// 快捷名称（编辑器里一点就插入）
+  List<String> quickNames;
+
   EditorPrefs({
     this.theme = 'paper',
     this.fontSize = 18,
@@ -526,7 +538,11 @@ class EditorPrefs {
     this.autoMarkCards = true,
     this.sensitiveMode = 'highlight',
     this.customFontPath = '',
-  });
+    this.textAlign = 'left',
+    this.royaltyPerK = 0,
+    this.editorBgPath = '',
+    List<String>? quickNames,
+  }) : quickNames = quickNames ?? ['江云'];
 
   Map<String, dynamic> toJson() => {
         'theme': theme,
@@ -549,6 +565,10 @@ class EditorPrefs {
         'autoMarkCards': autoMarkCards,
         'sensitiveMode': sensitiveMode,
         'customFontPath': customFontPath,
+        'textAlign': textAlign,
+        'royaltyPerK': royaltyPerK,
+        'editorBgPath': editorBgPath,
+        'quickNames': quickNames,
       };
 
   factory EditorPrefs.fromJson(Map<String, dynamic> j) => EditorPrefs(
@@ -572,6 +592,10 @@ class EditorPrefs {
         autoMarkCards: j['autoMarkCards'] != false,
         sensitiveMode: (j['sensitiveMode'] ?? 'highlight') as String,
         customFontPath: (j['customFontPath'] ?? '') as String,
+        textAlign: (j['textAlign'] ?? 'left') as String,
+        royaltyPerK: (j['royaltyPerK'] as num?)?.toDouble() ?? 0,
+        editorBgPath: (j['editorBgPath'] ?? '') as String,
+        quickNames: ((j['quickNames'] as List?) ?? const ['江云']).map((e) => '$e').toList(),
       );
 }
 

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../core/zip.dart';
+import 'rich_text.dart';
 import '../models/models.dart';
 import 'store.dart';
 
@@ -150,6 +151,20 @@ class Repository {
     out.sort((a, b) => b.savedAt.compareTo(a.savedAt));
     return out;
   }
+
+  // ---------- 富文本样式（与正文分离） ----------
+
+  static String _stylePath(String bookId, String chapterId) =>
+      'books/$bookId/styles/$chapterId.json';
+
+  static Future<List<RichSpan>> loadStyles(String bookId, String chapterId) async {
+    final j = await Store.readJson(_stylePath(bookId, chapterId));
+    if (j == null) return [];
+    return RichSpan.listFromJson(j['spans'] as List?);
+  }
+
+  static Future<void> saveStyles(String bookId, String chapterId, List<RichSpan> spans) =>
+      Store.writeJson(_stylePath(bookId, chapterId), {'v': 1, 'spans': RichSpan.listToJson(spans)});
 
   // ---------- 章节历史（本机时光机） ----------
 

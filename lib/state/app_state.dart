@@ -10,6 +10,7 @@ import '../core/wordcount.dart';
 import '../data/repository.dart';
 import '../data/store.dart';
 import '../data/sync_service.dart';
+import '../data/rich_text.dart';
 import '../data/sensitive.dart';
 import '../data/trash.dart';
 import '../data/writer_lock.dart';
@@ -327,6 +328,12 @@ class AppState extends ChangeNotifier {
 
   Future<String> loadBody(String bookId, String chapterId) =>
       Store.readChapter(bookId, chapterId);
+
+  Future<List<RichSpan>> loadChapterStyles(String bookId, String chapterId) =>
+      Repository.loadStyles(bookId, chapterId);
+
+  Future<void> saveChapterStyles(String bookId, String chapterId, List<RichSpan> spans) =>
+      Repository.saveStyles(bookId, chapterId, spans);
 
   Future<List<HistoryEntry>> chapterHistory(String bookId, String chapterId) =>
       Repository.listHistory(bookId, chapterId);

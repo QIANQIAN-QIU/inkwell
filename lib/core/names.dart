@@ -51,6 +51,26 @@ class NameGen {
 
   String _pick(List<String> list) => list[_rand.nextInt(list.length)];
 
+  /// 中国人名：可指定姓氏、性别、单/双字。
+  List<String> chineseNames({
+    String surname = '',
+    String gender = '男',
+    bool twoChars = false,
+    int count = 12,
+  }) {
+    final out = <String>{};
+    var guard = 0;
+    final fixed = surname.trim();
+    while (out.length < count && guard < count * 30) {
+      guard++;
+      final s = fixed.isEmpty ? _pick(_surnames) : fixed;
+      final chars = gender == '男' ? _maleChars : _femaleChars;
+      final given = twoChars ? '${_pick(chars)}${_pick(chars)}' : _pick(chars);
+      out.add('$s$given');
+    }
+    return out.toList();
+  }
+
   /// 生成 [count] 个不重复的候选。
   List<String> generate(String mode, {String gender = '男', int count = 10}) {
     final out = <String>{};

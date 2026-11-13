@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,8 +8,12 @@ import 'package:flutter/services.dart';
 import '../app.dart';
 import '../core/theme.dart';
 import '../core/names.dart';
+import 'book_page.dart';
+import 'generators.dart';
+import 'import_page.dart';
 import '../core/wordcount.dart';
 import '../data/repository.dart';
+import '../data/rich_text.dart';
 import '../data/sensitive.dart';
 import '../data/store.dart';
 import '../models/models.dart';
@@ -55,6 +61,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   bool _loading = true;
   bool _saving = false;
+  List<RichSpan> _styles = [];
+  String _lastText = '';
+  bool _quickBarOpen = false;
+  int? _panel;
+  bool _reading = false;
   String _savedAt = '';
   bool _dirty = false;
   bool _immersive = false;
@@ -105,8 +116,12 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     _controller.paragraphFocus = _prefs.paragraphFocus;
 
     final body = await state.loadBody(widget.bookId, widget.chapterId);
+    _styles = await state.loadChapterStyles(widget.bookId, widget.chapterId);
     if (!mounted) return;
     _controller.text = body;
+    _controller.selection = const TextSelection.collapsed(offset: 0);
+    _controller.richSpans = _styles;
+    _lastText = body;
     _baseWords = TextCounter.count(body, countPunctuation: _prefs.countPunctuation);
     _words = _baseWords;
     setState(() => _loading = false);
@@ -136,7 +151,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       state.saveDraft(widget.bookId, widget.chapterId, _controller.text);
     });
 
-    WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // 打开章节从第一段开始，而不是停在文末的光标处
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+      _focus.requestFocus();
+    });
   }
 
   @override
@@ -167,7 +186,14 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   }
 
   void _onTextChanged() {
-    final w = TextCounter.count(_controller.text, countPunctuation: _prefs.countPunctuation);
+    final text = _controller.text;
+    if (text != _lastText) {
+      // 正文一变就同步位移样式区间，否则加粗会粘在错误的字上
+      _styles = adjustForEdit(_styles, _lastText, text);
+      _controller.richSpans = _styles;
+      _lastText = text;
+    }
+    final w = TextCounter.count(text, countPunctuation: _prefs.countPunctuation);
     if (w != _words) {
       setState(() => _words = w);
     }
@@ -188,6 +214,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     _dirty = false;
     if (mounted) setState(() => _saving = true);
     await state.saveBody(book, widget.chapterId, _controller.text);
+    await state.saveChapterStyles(widget.bookId, widget.chapterId, _styles);
     // 正文已落盘，草稿没有存在意义了；留着只会在下次启动时制造假警报
     await state.clearDraft(widget.bookId, widget.chapterId);
     if (_unflushedSeconds > 0) {
@@ -282,12 +309,31 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           body: SafeArea(
             child: Stack(
               children: [
+                if (_prefs.editorBgPath.trim().isNotEmpty && File(_prefs.editorBgPath.trim()).existsSync())
+                  Positioned.fill(
+                    child: Opacity(
+                      opacity: 0.16,
+                      child: Image.file(
+                        File(_prefs.editorBgPath.trim()),
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
+                    ),
+                  ),
                 Column(
                   children: [
                     AnimatedSize(
                       duration: const Duration(milliseconds: 180),
                       alignment: Alignment.topCenter,
-                      child: _immersive ? const SizedBox(width: double.infinity) : _topBar(),
+                      child: (_immersive || _reading)
+                          ? const SizedBox(width: double.infinity)
+                          : _topBar(),
+                    ),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 160),
+                      child: (_quickBarOpen && !_immersive && !_reading)
+                          ? _quickActions()
+                          : const SizedBox(width: double.infinity),
                     ),
                     Expanded(
                       child: LayoutBuilder(
@@ -321,6 +367,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                                 undoController: _undo,
                                 maxLines: null,
                                 expands: true,
+                                readOnly: _reading,
+                                textAlign: _alignValue(),
                                 textAlignVertical: TextAlignVertical.top,
                                 keyboardType: TextInputType.multiline,
                                 textInputAction: TextInputAction.newline,
@@ -367,11 +415,14 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                     AnimatedSize(
                       duration: const Duration(milliseconds: 180),
                       alignment: Alignment.bottomCenter,
-                      child: _immersive ? const SizedBox(width: double.infinity) : _bottomBar(),
+                      child: (_immersive || _reading)
+                          ? const SizedBox(width: double.infinity)
+                          : _bottomBar(),
                     ),
                   ],
                 ),
                 if (_immersive) _immersiveExit(),
+                if (_reading) _readingExit(),
               ],
             ),
           ),
@@ -476,6 +527,32 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               tooltip: '资料速查',
               onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
             ),
+          IconButton(
+            icon: Icon(
+              _prefs.theme == 'dark' ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+              size: 19,
+              color: _palette.text,
+            ),
+            tooltip: '夜间 / 日间',
+            onPressed: () async {
+              final state = _state;
+              if (state == null) return;
+              final next = _prefs.theme == 'dark' ? 'paper' : 'dark';
+              await state.updatePrefs((p) => p.theme = next);
+              _prefs = state.prefs;
+              setState(() => _palette = EditorPalette.byId(next));
+            },
+          ),
+          IconButton(
+            icon: Icon(Icons.grid_view, size: 19, color: _quickBarOpen ? _palette.caret : _palette.text),
+            tooltip: '快捷工具',
+            onPressed: () => setState(() => _quickBarOpen = !_quickBarOpen),
+          ),
+          IconButton(
+            icon: Icon(Icons.add_circle_outline, size: 20, color: _palette.text),
+            tooltip: '插入',
+            onPressed: _insertSheet,
+          ),
           PopupMenuButton<String>(
             icon: Icon(Icons.more_horiz, size: 20, color: _palette.text),
             tooltip: '更多',
@@ -501,6 +578,13 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               const PopupMenuItem(value: 'done', child: Text('标记完成 / 取消')),
               const PopupMenuItem(value: 'export', child: Text('导出本章')),
               const PopupMenuItem(value: 'history', child: Text('历史版本')),
+              const PopupMenuItem(value: 'volumeName', child: Text('卷名称')),
+              const PopupMenuItem(value: 'chapterName', child: Text('章节名称')),
+              const PopupMenuItem(value: 'outline', child: Text('书籍大纲')),
+              const PopupMenuItem(value: 'importChapter', child: Text('导入章节')),
+              const PopupMenuItem(value: 'reading', child: Text('阅读模式')),
+              const PopupMenuItem(value: 'bg', child: Text('码字背景')),
+              const PopupMenuItem(value: 'longImage', child: Text('长图分享')),
               const PopupMenuItem(value: 'sensitive', child: Text('敏感词检查')),
               const PopupMenuItem(value: 'lock', child: Text('强制锁定')),
               const PopupMenuItem(value: 'pomodoro', child: Text('番茄钟')),
@@ -536,56 +620,488 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       ),
       child: SafeArea(
         top: false,
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              _tb(Icons.undo, '撤销', () {
-                _undo.undo();
-                _focus.requestFocus();
-              }),
-              _tb(Icons.redo, '重做', () {
-                _undo.redo();
-                _focus.requestFocus();
-              }),
-              _sep(),
-              _tb(Icons.text_decrease, '字号 -', () => _bumpFont(-1)),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: Text(
-                  '${_prefs.fontSize.round()}',
-                  style: TextStyle(fontSize: 11, color: _palette.faint),
-                ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_panel != null) _panelBody(),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _tb(Icons.person_add_alt, '快捷名称', _openQuickNames),
+                  if (MediaQuery.sizeOf(context).width >= 430)
+                    _tb(Icons.format_list_bulleted, '插入列表项', () => _insertRaw('\n　　· ')),
+                  _sep(),
+                  _punct('，'),
+                  _punct('。'),
+                  _punct('“”'),
+                  _punct('：'),
+                  _punct('…'),
+                  _punct('！'),
+                  _sep(),
+                  _letterBtn('A', 0),
+                  _letterBtn('字', 1),
+                  _letterBtn('版', 2),
+                  _tb(Icons.more_horiz, '更多', () => _togglePanel(3)),
+                  _sep(),
+                  _tb(Icons.undo, '撤销', () {
+                    _undo.undo();
+                    _focus.requestFocus();
+                  }),
+                  _tb(Icons.redo, '重做', () {
+                    _undo.redo();
+                    _focus.requestFocus();
+                  }),
+                ],
               ),
-              _tb(Icons.text_increase, '字号 +', () => _bumpFont(1)),
-              _sep(),
-              _tb(Icons.palette_outlined, '底色', _pickTheme),
-              _tb(Icons.format_line_spacing, '行距', _pickLineHeight),
-              _tb(Icons.font_download_outlined, '字体', _pickFont),
-              _tb(Icons.search, '查找', _openFind),
-              _tb(Icons.format_quote, '插入', _insertMenu),
-              _sep(),
-              _tb(
-                Icons.timer_outlined,
-                '计时 ${formatDuration(_sessionSeconds)}',
-                null,
-                labelIsText: true,
-              ),
-              _tb(Icons.fullscreen, '专注', () => setState(() => _immersive = true)),
-            ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _togglePanel(int index) {
+    setState(() => _panel = _panel == index ? null : index);
+  }
+
+  Widget _letterBtn(String label, int index) {
+    final active = _panel == index;
+    return InkWell(
+      onTap: () => _togglePanel(index),
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: MediaQuery.sizeOf(context).width < 430 ? 7 : 13,
+          vertical: 8,
+        ),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: active ? _palette.caret : Colors.transparent,
+              width: 1.6,
+            ),
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 14,
+            color: active ? _palette.caret : _palette.text.withValues(alpha: 0.82),
           ),
         ),
       ),
     );
   }
 
+  Widget _punct(String chars) {
+    return InkWell(
+      onTap: () {
+        if (chars.length == 2) {
+          final sel = _controller.selection;
+          final at = sel.isValid ? sel.start : _controller.text.length;
+          final end = sel.isValid ? sel.end : at;
+          _controller.value = TextEditingValue(
+            text: _controller.text.replaceRange(at, end, chars),
+            selection: TextSelection.collapsed(offset: at + 1),
+          );
+        } else {
+          _insertRaw(chars);
+        }
+        _focus.requestFocus();
+      },
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: MediaQuery.sizeOf(context).width < 430 ? 4 : 10,
+          vertical: 10,
+        ),
+        child: Text(chars,
+            style: TextStyle(
+              fontSize: MediaQuery.sizeOf(context).width < 430 ? 14 : 15,
+              color: _palette.text,
+            )),
+      ),
+    );
+  }
+
+  Widget _panelBody() {
+    return Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(maxHeight: 230),
+      decoration: BoxDecoration(
+        color: _palette.uiBar,
+        border: Border(bottom: BorderSide(color: _palette.divider, width: 0.7)),
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        child: switch (_panel) {
+          0 => _stylePanel(),
+          1 => _fontPanel(),
+          2 => _layoutPanel(),
+          _ => _morePanel(),
+        },
+      ),
+    );
+  }
+
+  Widget _stylePanel() {
+    final sel = _controller.selection;
+    final hasSel = sel.isValid && !sel.isCollapsed;
+    Widget mark(String label, RichStyle style, TextStyle textStyle) {
+      final on = hasSel && hasStyleAt(_styles, sel.start, sel.end, style);
+      return InkWell(
+        onTap: () => _applyRich(style),
+        child: Container(
+          width: 38,
+          height: 32,
+          alignment: Alignment.center,
+          margin: const EdgeInsets.only(right: 6),
+          decoration: BoxDecoration(
+            color: on ? _palette.caret.withValues(alpha: 0.14) : Colors.transparent,
+            border: Border.all(color: on ? _palette.caret : _palette.divider, width: 0.8),
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: Text(label, style: textStyle.copyWith(color: _palette.text)),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            mark('B', RichStyle.bold, const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+            mark('I', RichStyle.italic, const TextStyle(fontStyle: FontStyle.italic, fontSize: 14)),
+            mark('U', RichStyle.underline, const TextStyle(decoration: TextDecoration.underline, fontSize: 14)),
+            const SizedBox(width: 8),
+            _alignBtn(Icons.format_align_left, 'left'),
+            _alignBtn(Icons.format_align_center, 'center'),
+            _alignBtn(Icons.format_align_right, 'right'),
+            const Spacer(),
+            _miniTextBtn('清除样式', () {
+              if (!hasSel) return toast(context, '先选中要清除的文字');
+              _commitStyles(clearRange(_styles, sel.start, sel.end));
+            }),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Text('文字大小', style: TextStyle(fontSize: 12, color: _palette.faint)),
+            const Spacer(),
+            _miniIcon(Icons.remove, () => _applySizeDelta(-1)),
+            Text('${_prefs.fontSize.round()}',
+                style: TextStyle(fontSize: 13, color: _palette.text)),
+            _miniIcon(Icons.add, () => _applySizeDelta(1)),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final c in _paletteColors)
+              InkWell(
+                onTap: () => _applyColor(c),
+                child: Container(
+                  width: 20,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    color: c,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: _palette.divider, width: 0.6),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (!hasSel)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text('先选中一段文字，再加粗 / 改色 / 调字号',
+                style: TextStyle(fontSize: 10.5, color: _palette.faint)),
+          ),
+      ],
+    );
+  }
+
+  static const _paletteColors = [
+    Color(0xFFD94A3D), Color(0xFFE08A3C), Color(0xFFE3C33F), Color(0xFF4E9E5C),
+    Color(0xFF3F7FD1), Color(0xFF8B5FBF), Color(0xFF1F1F1F), Color(0xFF4A4A4A),
+    Color(0xFF8A8A8A), Color(0xFFBFBFBF), Color(0xFFE8E8E8), Color(0xFFFFFFFF),
+  ];
+
+  Widget _alignBtn(IconData icon, String value) {
+    final on = _prefs.textAlign == value;
+    return IconButton(
+      icon: Icon(icon, size: 18, color: on ? _palette.caret : _palette.text),
+      visualDensity: VisualDensity.compact,
+      onPressed: () => _updatePrefs((p) => p.textAlign = value),
+    );
+  }
+
+  Widget _miniIcon(IconData icon, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(5),
+        child: Icon(icon, size: 16, color: _palette.text),
+      ),
+    );
+  }
+
+  Widget _miniTextBtn(String label, VoidCallback onTap) {
+    return TextButton(
+      onPressed: onTap,
+      style: TextButton.styleFrom(
+        foregroundColor: _palette.faint,
+        visualDensity: VisualDensity.compact,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+      ),
+      child: Text(label, style: const TextStyle(fontSize: 11)),
+    );
+  }
+
+  Widget _fontPanel() {
+    final options = <(String, String)>[
+      ('PuHuiTi', '默认字体'),
+      ('', '系统字体'),
+      ('宋体', '宋体'),
+      ('黑体', '黑体'),
+      ('楷体', '楷体'),
+      ('Microsoft YaHei', '雅黑'),
+      ('FangSong', '仿宋'),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: options
+          .map((e) => InkWell(
+                onTap: () => _updatePrefs((p) => p.fontFamily = e.$1),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+                  child: Row(
+                    children: [
+                      Text(e.$2,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: _palette.text,
+                            fontFamily: e.$1.isEmpty ? null : e.$1,
+                          )),
+                      const Spacer(),
+                      if (_prefs.fontFamily == e.$1)
+                        Icon(Icons.check, size: 17, color: _palette.caret),
+                    ],
+                  ),
+                ),
+              ))
+          .toList(),
+    );
+  }
+
+  Widget _layoutPanel() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            _alignBtn(Icons.format_align_left, 'left'),
+            _alignBtn(Icons.format_align_center, 'center'),
+            _alignBtn(Icons.format_align_right, 'right'),
+            const SizedBox(width: 10),
+            Text('行距', style: TextStyle(fontSize: 12, color: _palette.faint)),
+            _miniIcon(Icons.remove, () => _bumpLineHeight(-0.1)),
+            Text(_prefs.lineHeight.toStringAsFixed(1),
+                style: TextStyle(fontSize: 13, color: _palette.text)),
+            _miniIcon(Icons.add, () => _bumpLineHeight(0.1)),
+          ],
+        ),
+        SwitchListTile.adaptive(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: Text('首行缩进', style: TextStyle(fontSize: 13, color: _palette.text)),
+          value: _prefs.autoIndent,
+          activeThumbColor: _palette.caret,
+          onChanged: (v) => _updatePrefs((p) => p.autoIndent = v),
+        ),
+        SwitchListTile.adaptive(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: Text('段与段之间增加一个空行', style: TextStyle(fontSize: 13, color: _palette.text)),
+          value: _prefs.blankLineBetweenParagraphs,
+          activeThumbColor: _palette.caret,
+          onChanged: (v) => _updatePrefs((p) => p.blankLineBetweenParagraphs = v),
+        ),
+        const SizedBox(height: 2),
+        TextButton(
+          onPressed: _reformat,
+          style: TextButton.styleFrom(
+            foregroundColor: _palette.caret,
+            padding: EdgeInsets.zero,
+            visualDensity: VisualDensity.compact,
+          ),
+          child: const Text('一键排版', style: TextStyle(fontSize: 12.5)),
+        ),
+      ],
+    );
+  }
+
+  Widget _morePanel() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text('本次专注 ${formatDuration(_sessionSeconds)}',
+                style: TextStyle(fontSize: 11, color: _palette.faint)),
+          ],
+        ),
+        Row(
+          children: [
+            Text('稿费设置', style: TextStyle(fontSize: 12.5, color: _palette.text)),
+            const Spacer(),
+            SizedBox(
+              width: 120,
+              child: TextFormField(
+                initialValue: _prefs.royaltyPerK == 0
+                    ? ''
+                    : _prefs.royaltyPerK.toStringAsFixed(2),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  hintText: '0.00',
+                  suffixText: '元/千字',
+                  isDense: true,
+                ),
+                style: TextStyle(fontSize: 12, color: _palette.text),
+                onChanged: (v) => _updatePrefs((p) {
+                  p.royaltyPerK = double.tryParse(v.trim()) ?? 0;
+                }),
+              ),
+            ),
+          ],
+        ),
+        SwitchListTile.adaptive(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: Text('聚焦模式', style: TextStyle(fontSize: 13, color: _palette.text)),
+          value: _prefs.paragraphFocus,
+          activeThumbColor: _palette.caret,
+          onChanged: (v) {
+            _updatePrefs((p) => p.paragraphFocus = v);
+            _controller.paragraphFocus = v;
+          },
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            _actionChip('阅读模式', () => setState(() => _reading = true)),
+            _actionChip('码字背景', _pickEditorBg),
+            _actionChip('长图分享', _saveLongImage),
+            _actionChip('插入分割线', _insertDivider),
+            _actionChip('底色', _pickTheme),
+            _actionChip('行距', _pickLineHeight),
+            _actionChip('字体', _pickFont),
+            _actionChip('插入菜单', _insertMenu),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _actionChip(String label, VoidCallback onTap) {
+    return ActionChip(
+      label: Text(label, style: TextStyle(fontSize: 11, color: _palette.text)),
+      backgroundColor: _palette.bg,
+      side: BorderSide(color: _palette.divider, width: 0.7),
+      onPressed: onTap,
+    );
+  }
+
+  Future<void> _pickEditorBg() async {
+    final path = await promptText(
+      context,
+      title: '码字背景图路径',
+      hint: r'D:/图片/bg.jpg（留空恢复底色）',
+      initial: _prefs.editorBgPath,
+    );
+    if (path == null || !mounted) return;
+    await _updatePrefs((p) => p.editorBgPath = path.trim());
+    if (mounted) toast(context, path.trim().isEmpty ? '已恢复底色' : '背景已设置');
+  }
+
+  Future<void> _updatePrefs(void Function(EditorPrefs p) change) async {
+    final state = _state;
+    if (state == null) return;
+    await state.updatePrefs(change);
+    if (mounted) setState(() => _prefs = state.prefs);
+  }
+
+  TextAlign _alignValue() => switch (_prefs.textAlign) {
+        'center' => TextAlign.center,
+        'right' => TextAlign.right,
+        _ => TextAlign.left,
+      };
+
+  void _bumpLineHeight(double delta) {
+    final next = (_prefs.lineHeight + delta).clamp(1.2, 3.0);
+    _updatePrefs((p) => p.lineHeight = double.parse(next.toStringAsFixed(1)));
+  }
+
+  void _commitStyles(List<RichSpan> next) {
+    setState(() {
+      _styles = next;
+      _controller.richSpans = next;
+    });
+    _dirty = true;
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 600), () => _flush());
+    _focus.requestFocus();
+  }
+
+  void _applyRich(RichStyle style) {
+    final sel = _controller.selection;
+    if (!sel.isValid || sel.isCollapsed) {
+      toast(context, '先选中要设置的文字');
+      return;
+    }
+    final (next, on) = toggleStyle(_styles, sel.start, sel.end, style);
+    _commitStyles(next);
+    final label = switch (style) {
+      RichStyle.bold => '加粗',
+      RichStyle.italic => '斜体',
+      RichStyle.underline => '下划线',
+    };
+    toast(context, on ? '已$label' : '已取消$label');
+  }
+
+  void _applyColor(Color color) {
+    final sel = _controller.selection;
+    if (!sel.isValid || sel.isCollapsed) {
+      toast(context, '先选中要设置颜色的文字');
+      return;
+    }
+    _commitStyles(setColor(_styles, sel.start, sel.end, color.toARGB32()));
+  }
+
+  void _applySizeDelta(int delta) {
+    final sel = _controller.selection;
+    if (!sel.isValid || sel.isCollapsed) {
+      _bumpFont(delta.toDouble());
+      return;
+    }
+    final current = _prefs.fontSize + delta * 2;
+    final size = current.clamp(10.0, 48.0).toDouble();
+    _commitStyles(setSize(_styles, sel.start, sel.end, size));
+  }
+
   Widget _tb(IconData icon, String tip, VoidCallback? onTap, {bool labelIsText = false}) {
+    final compact = MediaQuery.sizeOf(context).width < 430;
     return Tooltip(
       message: tip,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+          padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 13, vertical: 10),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1349,6 +1865,29 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         await _openHistory();
       case 'sensitive':
         await _openSensitive();
+      case 'volumeName':
+        await _renameVolume();
+      case 'chapterName':
+        await _renameChapter();
+      case 'outline':
+        await _flush(force: true);
+        if (!mounted) return;
+        Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => BookPage(bookId: widget.bookId, initialTab: 1),
+        ));
+      case 'importChapter':
+        await _flush(force: true);
+        final b = _book;
+        if (b == null || !mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => ImportPage(book: b)),
+        );
+      case 'reading':
+        setState(() => _reading = true);
+      case 'bg':
+        await _pickEditorBg();
+      case 'longImage':
+        await _saveLongImage();
       case 'lock':
         await _flush(force: true);
         if (mounted) await showLockDialog(context);
@@ -1655,6 +2194,29 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   /// 历史版本：每 3 分钟留一份，恢复前先把「现在」也存进历史，
   /// 这样「恢复错了」本身还能再被恢复回来。
+  Future<void> _renameVolume() async {
+    final book = _book;
+    if (book == null) return;
+    final ch = _chapter;
+    Volume? volume;
+    for (final v in book.volumes) {
+      if (ch != null && v.chapters.any((c) => c.id == ch.id)) volume = v;
+    }
+    if (volume == null) {
+      toast(context, '找不到当前章节所属的卷');
+      return;
+    }
+    final name = await promptText(
+      context,
+      title: '卷名称',
+      initial: volume.title,
+      hint: volume.title,
+    );
+    if (name == null || name.trim().isEmpty) return;
+    await _state?.renameVolume(book.id, volume.id, name.trim());
+    if (mounted) setState(() => _book = _state?.bookById(book.id));
+  }
+
   Future<void> _openHistory() async {
     final state = _state;
     if (state == null) return;
@@ -2006,6 +2568,448 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     toast(context, '词表已更新（${state.sensitiveWords.length} 个）');
   }
 
+  // ---------------- 快捷工具条 ----------------
+
+  Widget _quickActions() {
+    return Container(
+      height: 62,
+      color: _palette.uiBar,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        children: [
+          _qa(Icons.auto_awesome_outlined, '生成器', () {
+            showGeneratorMenu(context, onInsert: (text) => _insertRaw(text));
+          }),
+          _qa(Icons.lightbulb_outline, '灵感随笔', _openNotesSheet),
+          _qa(Icons.history, '时光机', _openHistory),
+          _qa(Icons.search, '查找替换', _openFind),
+          _qa(Icons.lock_outline, '码字锁定', () => showLockDialog(context)),
+          _qa(Icons.tune, '排版设置', _openLayoutSettings),
+          _qa(Icons.title, '复制标题', _copyTitle),
+          _qa(Icons.copy_all_outlined, '复制正文', _copyBody),
+          _qa(Icons.gpp_maybe_outlined, '敏感词检测', _openSensitive),
+        ],
+      ),
+    );
+  }
+
+  Widget _qa(IconData icon, String label, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        width: 64,
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 19, color: _palette.text),
+            const SizedBox(height: 3),
+            Text(label, style: TextStyle(fontSize: 10, color: _palette.faint)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _insertRaw(String text) {
+    final sel = _controller.selection;
+    final at = sel.isValid ? sel.start : _controller.text.length;
+    final end = sel.isValid ? sel.end : at;
+    _controller.value = TextEditingValue(
+      text: _controller.text.replaceRange(at, end, text),
+      selection: TextSelection.collapsed(offset: at + text.length),
+    );
+    _focus.requestFocus();
+  }
+
+  Future<void> _copyTitle() async {
+    final title = _chapter?.title ?? '';
+    if (title.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: title));
+    if (mounted) toast(context, '已复制标题');
+  }
+
+  Future<void> _copyBody() async {
+    if (_controller.text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: _controller.text));
+    if (mounted) toast(context, '已复制正文');
+  }
+
+  Widget _readingExit() {
+    return Positioned(
+      top: 12,
+      right: 12,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 200),
+        opacity: 0.35,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () => setState(() => _reading = false),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: _palette.uiBar,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: _palette.divider, width: 0.7),
+            ),
+            child: Text('退出阅读', style: TextStyle(fontSize: 11.5, color: _palette.faint)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _insertSheet() async {
+    final state = _state;
+    if (state == null) return;
+    final names = state.prefs.quickNames;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.paper,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.add_circle_outline, size: 18, color: AppColors.accent),
+                  const SizedBox(width: 6),
+                  const Text('插入', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              if (names.isNotEmpty) ...[
+                const Text('快捷名称', style: TextStyle(fontSize: 11, color: AppColors.inkSoft)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: names
+                      .map((n) => ActionChip(
+                            label: Text(n, style: const TextStyle(fontSize: 12.5)),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _insertRaw(n);
+                            },
+                          ))
+                      .toList(),
+                ),
+                const SizedBox(height: 6),
+              ],
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ActionChip(
+                    label: const Text('管理名称', style: TextStyle(fontSize: 11.5)),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _openQuickNames();
+                    },
+                  ),
+                  ActionChip(
+                    label: const Text('插入时间', style: TextStyle(fontSize: 11.5)),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      final now = DateTime.now();
+                      _insertRaw('${now.year}-${now.month.toString().padLeft(2, '0')}-'
+                          '${now.day.toString().padLeft(2, '0')} '
+                          '${now.hour.toString().padLeft(2, '0')}:'
+                          '${now.minute.toString().padLeft(2, '0')}');
+                    },
+                  ),
+                  ActionChip(
+                    label: const Text('分隔线', style: TextStyle(fontSize: 11.5)),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _insertDivider();
+                    },
+                  ),
+                  ActionChip(
+                    label: const Text('段落空行', style: TextStyle(fontSize: 11.5)),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _insertRaw('\n\n　　');
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openQuickNames() async {
+    final state = _state;
+    if (state == null) return;
+    final ctrl = TextEditingController();
+    var names = [...state.prefs.quickNames];
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('快捷名称管理'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (names.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Text('还没有快捷名称',
+                        style: TextStyle(fontSize: 12, color: AppColors.inkSoft)),
+                  )
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: names
+                        .map((n) => InputChip(
+                              label: Text(n, style: const TextStyle(fontSize: 12)),
+                              onDeleted: () => setLocal(() => names.remove(n)),
+                            ))
+                        .toList(),
+                  ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: ctrl,
+                        decoration: const InputDecoration(hintText: '添加名称', isDense: true),
+                        style: const TextStyle(fontSize: 12.5),
+                        onSubmitted: (v) {
+                          final t = v.trim();
+                          if (t.isEmpty) return;
+                          setLocal(() => names.add(t));
+                          ctrl.clear();
+                        },
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.add, size: 18),
+                      onPressed: () {
+                        final t = ctrl.text.trim();
+                        if (t.isEmpty) return;
+                        setLocal(() => names.add(t));
+                        ctrl.clear();
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(
+              onPressed: () async {
+                await state.updatePrefs((p) => p.quickNames = names.toSet().toList());
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openNotesSheet() async {
+    final state = _state;
+    final extras = _extras;
+    if (state == null || extras == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.paper,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SizedBox(
+          height: 460,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
+                child: Row(
+                  children: [
+                    const Icon(Icons.lightbulb_outline, size: 18, color: AppColors.accent),
+                    const SizedBox(width: 6),
+                    const Text('灵感随笔', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () async {
+                        final title = TextEditingController();
+                        final body = TextEditingController();
+                        final ok = await showDialog<bool>(
+                          context: ctx,
+                          builder: (d) => AlertDialog(
+                            title: const Text('记一条'),
+                            content: SizedBox(
+                              width: 400,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  TextField(
+                                    controller: title,
+                                    decoration: const InputDecoration(
+                                        labelText: '名称（可空）', isDense: true),
+                                    style: const TextStyle(fontSize: 12.5),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  TextField(
+                                    controller: body,
+                                    minLines: 4,
+                                    maxLines: 8,
+                                    decoration: const InputDecoration(
+                                        hintText: '一个画面、一句对话……', isDense: true),
+                                    style: const TextStyle(fontSize: 13, height: 1.7),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            actions: [
+                              TextButton(
+                                  onPressed: () => Navigator.pop(d, false),
+                                  child: const Text('取消')),
+                              FilledButton(
+                                  onPressed: () => Navigator.pop(d, true),
+                                  child: const Text('保存')),
+                            ],
+                          ),
+                        );
+                        if (ok != true || body.text.trim().isEmpty) return;
+                        extras.notes.add(InspirationNote(
+                          id: '${DateTime.now().microsecondsSinceEpoch}',
+                          title: title.text.trim(),
+                          text: body.text.trim(),
+                        ));
+                        await state.saveExtras(widget.bookId);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) toast(context, '已保存，可从侧栏插入');
+                      },
+                      child: const Text('创建'),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: extras.notes.isEmpty
+                    ? const Center(
+                        child: Text('还没有随笔',
+                            style: TextStyle(fontSize: 12.5, color: AppColors.inkSoft)),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+                        itemCount: extras.notes.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
+                        itemBuilder: (_, i) {
+                          final n = extras.notes[i];
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              _insertRaw(n.text);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: AppColors.surface,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: AppColors.line, width: 0.7),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (n.title.isNotEmpty)
+                                    Text(n.title,
+                                        style: const TextStyle(
+                                            fontSize: 12.5, fontWeight: FontWeight.w600)),
+                                  Text(n.preview,
+                                      maxLines: 3,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontSize: 11.5, height: 1.6, color: AppColors.inkSoft)),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 把本章渲染成一张长图存到 exports/。不依赖分享插件，先保证能拿到图。
+  Future<void> _saveLongImage() async {
+    await _flush(force: true);
+    final book = _book;
+    final ch = _chapter;
+    if (book == null || ch == null) return;
+    const width = 1080.0;
+    const padding = 64.0;
+    final titleTp = TextPainter(
+      text: TextSpan(
+        text: '${ch.title}\n\n',
+        style: const TextStyle(fontSize: 50, fontWeight: FontWeight.w600, color: Color(0xFF232323)),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: width - padding * 2);
+    final bodyTp = TextPainter(
+      text: TextSpan(
+        text: _controller.text,
+        style: const TextStyle(fontSize: 38, height: 1.9, color: Color(0xFF333333)),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: width - padding * 2);
+    final height = padding * 2 + titleTp.height + bodyTp.height + 90;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, width, height),
+      Paint()..color = const Color(0xFFFBF8F2),
+    );
+    titleTp.paint(canvas, const Offset(padding, padding));
+    bodyTp.paint(canvas, Offset(padding, padding + titleTp.height));
+    final footer = TextPainter(
+      text: TextSpan(
+        text: '${book.title} · 墨匣',
+        style: const TextStyle(fontSize: 26, color: Color(0xFF9A9288)),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: width - padding * 2);
+    footer.paint(canvas, Offset(padding, height - padding - 30));
+    final image = await recorder.endRecording().toImage(width.toInt(), height.toInt());
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (data == null) return;
+    await Store.ensureDir('exports');
+    final safe = '${book.title}-${ch.title}'.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    final file = Store.file('exports/$safe-长图.png');
+    await file.writeAsBytes(data.buffer.asUint8List(), flush: true);
+    if (mounted) toast(context, '长图已保存：${file.path}');
+  }
+
   Future<void> _jumpChapter(int direction) async {
     final book = _book;
     final state = _state;
@@ -2159,6 +3163,7 @@ class _WriteFormatter extends TextInputFormatter {
 class _SensitiveController extends TextEditingController {
   List<String> words = const [];
   List<String> cardNames = const [];
+  List<RichSpan> richSpans = const [];
   bool markCards = true;
   bool paragraphFocus = false;
   Color highlight = const Color(0x2EE06A5E);
@@ -2177,6 +3182,19 @@ class _SensitiveController extends TextEditingController {
     }
 
     final ranges = <_MarkRange>[];
+
+    for (final r in richSpans) {
+      if (r.end <= r.start || r.start < 0 || r.end > text.length) continue;
+      ranges.add(_MarkRange(
+        r.start,
+        r.end,
+        bold: r.bold,
+        italic: r.italic,
+        underline: r.underline,
+        color: r.color == null ? null : Color(r.color!),
+        size: r.size,
+      ));
+    }
 
     for (final h in findHits(text, words)) {
       ranges.add(_MarkRange(h.start, h.end, bg: highlight));
@@ -2230,6 +3248,10 @@ class _SensitiveController extends TextEditingController {
       Color? color;
       TextDecoration? deco;
       TextDecorationStyle? decoStyle;
+      bool bold = false;
+      bool italic = false;
+      bool underline = false;
+      double? size;
       for (final r in ranges) {
         if (r.start <= a && r.end >= b) {
           if (r.bg != null) bg = r.bg;
@@ -2238,19 +3260,28 @@ class _SensitiveController extends TextEditingController {
             deco = r.decoration;
             decoStyle = r.decorationStyle;
           }
+          bold = bold || r.bold;
+          italic = italic || r.italic;
+          underline = underline || r.underline;
+          if (r.size != null) size = r.size;
         }
       }
+      final needStyle =
+          bg != null || color != null || deco != null || bold || italic || underline || size != null;
       children.add(TextSpan(
         text: text.substring(a, b),
-        style: (bg == null && color == null && deco == null)
-            ? null
-            : TextStyle(
+        style: needStyle
+            ? TextStyle(
                 backgroundColor: bg,
                 color: color,
-                decoration: deco,
+                decoration: underline ? TextDecoration.underline : deco,
                 decorationStyle: decoStyle,
                 decorationColor: cardColor,
-              ),
+                fontWeight: bold ? FontWeight.w700 : null,
+                fontStyle: italic ? FontStyle.italic : null,
+                fontSize: size,
+              )
+            : null,
       ));
     }
     return TextSpan(style: style, children: children);
@@ -2265,6 +3296,10 @@ class _MarkRange {
     this.color,
     this.decoration,
     this.decorationStyle,
+    this.bold = false,
+    this.italic = false,
+    this.underline = false,
+    this.size,
   });
 
   final int start;
@@ -2273,6 +3308,10 @@ class _MarkRange {
   final Color? color;
   final TextDecoration? decoration;
   final TextDecorationStyle? decorationStyle;
+  final bool bold;
+  final bool italic;
+  final bool underline;
+  final double? size;
 }
 
 /// 编辑区背景网格线。
