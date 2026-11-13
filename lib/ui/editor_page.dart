@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 
 import '../app.dart';
 import '../core/theme.dart';
-import '../core/names.dart';
 import 'book_page.dart';
 import 'generators.dart';
 import 'import_page.dart';
@@ -72,7 +71,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   int _words = 0;
   int _baseWords = 0;
-  int _sessionSeconds = 0;
   int _unflushedSeconds = 0;
   Timer? _saveTimer;
   Timer? _draftTimer;
@@ -139,9 +137,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       if (!_focus.hasFocus) return;
-      _sessionSeconds++;
       _unflushedSeconds++;
-      setState(() {});
     });
 
     // 草稿快照：与正文保存错开，避免同一时刻写两份大文件
@@ -549,45 +545,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           ),
           IconButton(
             icon: Icon(Icons.add_circle_outline, size: 20, color: _palette.text),
-            tooltip: '插入',
-            onPressed: _insertSheet,
-          ),
-          PopupMenuButton<String>(
-            icon: Icon(Icons.more_horiz, size: 20, color: _palette.text),
-            tooltip: '更多',
-            onSelected: _onMenu,
-            itemBuilder: (_) => [
-              if (compact)
-                const PopupMenuItem(value: 'catalog', child: Text('章节目录')),
-              if (compact)
-                const PopupMenuItem(value: 'ref', child: Text('资料速查')),
-              const PopupMenuItem(value: 'prev', child: Text('上一章')),
-              const PopupMenuItem(value: 'next', child: Text('下一章')),
-              const PopupMenuItem(value: 'find', child: Text('查找替换')),
-              const PopupMenuItem(value: 'selectAll', child: Text('全选')),
-              const PopupMenuItem(value: 'cut', child: Text('剪切')),
-              const PopupMenuItem(value: 'copy', child: Text('复制')),
-              const PopupMenuItem(value: 'paste', child: Text('粘贴')),
-              const PopupMenuItem(value: 'bottom', child: Text('定位到末尾')),
-              const PopupMenuItem(value: 'reformat', child: Text('一键排版')),
-              const PopupMenuItem(value: 'divider', child: Text('插入分割线')),
-              const PopupMenuItem(value: 'layout', child: Text('排版设置')),
-              const PopupMenuItem(value: 'names', child: Text('随机取名')),
-              const PopupMenuItem(value: 'done', child: Text('标记完成 / 取消')),
-              const PopupMenuItem(value: 'export', child: Text('导出本章')),
-              const PopupMenuItem(value: 'history', child: Text('历史版本')),
-              const PopupMenuItem(value: 'volumeName', child: Text('卷名称')),
-              const PopupMenuItem(value: 'chapterName', child: Text('章节名称')),
-              const PopupMenuItem(value: 'outline', child: Text('书籍大纲')),
-              const PopupMenuItem(value: 'importChapter', child: Text('导入章节')),
-              const PopupMenuItem(value: 'reading', child: Text('阅读模式')),
-              const PopupMenuItem(value: 'bg', child: Text('码字背景')),
-              const PopupMenuItem(value: 'longImage', child: Text('长图分享')),
-              const PopupMenuItem(value: 'sensitive', child: Text('敏感词检查')),
-              const PopupMenuItem(value: 'lock', child: Text('强制锁定')),
-              const PopupMenuItem(value: 'pomodoro', child: Text('番茄钟')),
-              const PopupMenuItem(value: 'focus', child: Text('专注模式')),
-            ],
+            tooltip: '新增章节',
+            onPressed: _newChapterFromEditor,
           ),
         ],
       ),
@@ -947,11 +906,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: Text('本次专注 ${formatDuration(_sessionSeconds)}',
-              style: TextStyle(fontSize: 11, color: _palette.faint)),
-        ),
         Wrap(
           spacing: 6,
           runSpacing: 4,
@@ -1180,9 +1134,36 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                    child: Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: [
+                        _drawerAction(Icons.upload_file_outlined, '导入章节', _importChapterFromEditor),
+                        _drawerAction(Icons.check_circle_outline, '标记完成', _toggleChapterDone),
+                        _drawerAction(Icons.drive_file_rename_outline, '卷名称', _renameVolume),
+                        _drawerAction(Icons.ios_share, '导出本章', _exportChapter),
+                      ],
+                    ),
+                  ),
                 ],
               ),
       ),
+    );
+  }
+
+  Widget _drawerAction(IconData icon, String label, VoidCallback onTap) {
+    return TextButton.icon(
+      onPressed: onTap,
+      style: TextButton.styleFrom(
+        foregroundColor: AppColors.inkSoft,
+        visualDensity: VisualDensity.compact,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+      ),
+      icon: Icon(icon, size: 15),
+      label: Text(label, style: const TextStyle(fontSize: 11.5)),
     );
   }
 
@@ -1782,116 +1763,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     setState(() {});
   }
 
-  void _onMenu(String value) async {
-    switch (value) {
-      case 'catalog':
-        _scaffoldKey.currentState?.openDrawer();
-      case 'ref':
-        _scaffoldKey.currentState?.openEndDrawer();
-      case 'prev':
-      case 'next':
-        await _jumpChapter(value == 'prev' ? -1 : 1);
-      case 'find':
-        _openFind();
-      case 'selectAll':
-        _controller.selection = TextSelection(baseOffset: 0, extentOffset: _controller.text.length);
-        _focus.requestFocus();
-      case 'cut':
-        await _copySelection(cut: true);
-      case 'copy':
-        await _copySelection();
-      case 'paste':
-        await _pasteFromClipboard();
-      case 'bottom':
-        _scrollToBottom();
-      case 'divider':
-        _insertDivider();
-      case 'layout':
-        await _openLayoutSettings();
-      case 'names':
-        await _quickNames();
-      case 'reformat':
-        _reformat();
-      case 'done':
-        final ch = _chapter;
-        if (ch == null) return;
-        ch.status = ch.status == 'done' ? 'draft' : 'done';
-        await _state?.updateBook(_book!);
-        setState(() {});
-        if (mounted) toast(context, ch.status == 'done' ? '已标记完成' : '已改回未完成');
-      case 'export':
-        await _exportChapter();
-      case 'history':
-        await _openHistory();
-      case 'sensitive':
-        await _openSensitive();
-      case 'volumeName':
-        await _renameVolume();
-      case 'chapterName':
-        await _renameChapter();
-      case 'outline':
-        await _flush(force: true);
-        if (!mounted) return;
-        Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => BookPage(bookId: widget.bookId, initialTab: 1),
-        ));
-      case 'importChapter':
-        await _flush(force: true);
-        final b = _book;
-        if (b == null || !mounted) return;
-        await Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => ImportPage(book: b)),
-        );
-      case 'reading':
-        setState(() => _reading = true);
-      case 'bg':
-        await _pickEditorBg();
-      case 'longImage':
-        await _saveLongImage();
-      case 'lock':
-        await _flush(force: true);
-        if (mounted) await showLockDialog(context);
-      case 'pomodoro':
-        await _flush(force: true);
-        if (mounted) await showPomodoroSheet(context);
-      case 'focus':
-        setState(() => _immersive = true);
-    }
-  }
-
   // ---------------- 编辑辅助 ----------------
-
-  Future<void> _copySelection({bool cut = false}) async {
-    final sel = _controller.selection;
-    if (!sel.isValid || sel.isCollapsed) {
-      toast(context, '先选中一段文字');
-      return;
-    }
-    final text = _controller.text.substring(sel.start, sel.end);
-    await Clipboard.setData(ClipboardData(text: text));
-    if (cut) {
-      _controller.value = TextEditingValue(
-        text: _controller.text.replaceRange(sel.start, sel.end, ''),
-        selection: TextSelection.collapsed(offset: sel.start),
-      );
-      _focus.requestFocus();
-    }
-    if (mounted) toast(context, cut ? '已剪切' : '已复制 ${text.length} 字');
-  }
-
-  Future<void> _pasteFromClipboard() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text;
-    if (text == null || text.isEmpty) return;
-    final sel = _controller.selection;
-    final start = sel.isValid ? sel.start : _controller.text.length;
-    final end = sel.isValid ? sel.end : _controller.text.length;
-    _controller.value = TextEditingValue(
-      text: _controller.text.replaceRange(start, end, text),
-      selection: TextSelection.collapsed(offset: start + text.length),
-    );
-    _focus.requestFocus();
-  }
 
   void _scrollToBottom() {
     if (!_scroll.hasClients) return;
@@ -1914,74 +1786,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       selection: TextSelection.collapsed(offset: at + insert.length),
     );
     _focus.requestFocus();
-  }
-
-  Future<void> _quickNames() async {
-    final gen = NameGen();
-    var mode = '人名';
-    var names = gen.generate(mode);
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('随机取名'),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 6,
-                  children: NameGen.modes
-                      .map((m) => ChoiceChip(
-                            label: Text(m, style: const TextStyle(fontSize: 11)),
-                            selected: mode == m,
-                            showCheckmark: false,
-                            selectedColor: AppColors.accent,
-                            labelStyle: TextStyle(
-                                fontSize: 11, color: mode == m ? Colors.white : AppColors.inkSoft),
-                            onSelected: (_) => setLocal(() {
-                              mode = m;
-                              names = gen.generate(mode);
-                            }),
-                          ))
-                      .toList(),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: names
-                      .map((n) => ActionChip(
-                            label: Text(n, style: const TextStyle(fontSize: 12.5, letterSpacing: 1)),
-                            onPressed: () {
-                              final sel = _controller.selection;
-                              final at = sel.isValid ? sel.start : _controller.text.length;
-                              _controller.value = TextEditingValue(
-                                text: _controller.text.replaceRange(
-                                    at, sel.isValid ? sel.end : at, n),
-                                selection: TextSelection.collapsed(offset: at + n.length),
-                              );
-                              Navigator.pop(ctx);
-                              _focus.requestFocus();
-                            },
-                          ))
-                      .toList(),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => setLocal(() => names = gen.generate(mode)),
-              child: const Text('换一批'),
-            ),
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
-          ],
-        ),
-      ),
-    );
   }
 
   Future<void> _openLayoutSettings() async {
@@ -2094,6 +1898,60 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     if (name == null || name.trim().isEmpty) return;
     await _state?.renameVolume(book.id, volume.id, name.trim());
     if (mounted) setState(() => _book = _state?.bookById(book.id));
+  }
+
+  /// 顶栏「+」：在当前章所属的卷里新增一章并直接切过去。
+  Future<void> _newChapterFromEditor() async {
+    final state = _state;
+    final book = _book;
+    if (state == null || book == null) return;
+    await _flush(force: true);
+    if (!mounted) return;
+
+    final current = _chapter;
+    Volume? volume;
+    if (current != null) {
+      for (final v in book.volumes) {
+        if (v.chapters.any((c) => c.id == current.id)) volume = v;
+      }
+    }
+    volume ??= book.volumes.isEmpty ? null : book.volumes.first;
+    if (volume == null) {
+      toast(context, '先在作品页建一卷');
+      return;
+    }
+    final suggested = '第${cnNum(volume.chapters.length + 1)}章';
+    final name = await promptText(context, title: '新增章节', initial: suggested, hint: suggested);
+    if (name == null) return;
+    final created = state.addChapter(
+      book.id,
+      volume.id,
+      title: name.trim().isEmpty ? suggested : name.trim(),
+    );
+    if (!mounted) return;
+    await _switchChapter(created.id);
+  }
+
+  /// 抽屉里的「标记完成」。
+  Future<void> _toggleChapterDone() async {
+    final ch = _chapter;
+    if (ch == null) return;
+    ch.status = ch.status == 'done' ? 'draft' : 'done';
+    await _state?.updateBook(_book!);
+    if (!mounted) return;
+    setState(() {});
+    toast(context, ch.status == 'done' ? '已标记完成' : '已改回未完成');
+  }
+
+  /// 抽屉里的「导入章节」。
+  Future<void> _importChapterFromEditor() async {
+    final book = _book;
+    if (book == null) return;
+    await _flush(force: true);
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => ImportPage(book: book)),
+    );
   }
 
   Future<void> _openHistory() async {
@@ -2468,6 +2326,18 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           _qa(Icons.title, '复制标题', _copyTitle),
           _qa(Icons.copy_all_outlined, '复制正文', _copyBody),
           _qa(Icons.gpp_maybe_outlined, '敏感词检测', _openSensitive),
+          _qa(Icons.chevron_left, '上一章', () => _jumpChapter(-1)),
+          _qa(Icons.chevron_right, '下一章', () => _jumpChapter(1)),
+          _qa(Icons.ios_share, '导出本章', _exportChapter),
+          _qa(Icons.timer_outlined, '番茄钟', () => showPomodoroSheet(context)),
+          _qa(Icons.account_tree_outlined, '书籍大纲', () {
+            Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => BookPage(bookId: widget.bookId, initialTab: 1),
+            ));
+          }),
+          _qa(Icons.fullscreen, '专注模式', () => setState(() => _immersive = true)),
+          _qa(Icons.person_outline, '快捷名称', _insertSheet),
+          _qa(Icons.vertical_align_bottom, '定位末尾', _scrollToBottom),
         ],
       ),
     );
