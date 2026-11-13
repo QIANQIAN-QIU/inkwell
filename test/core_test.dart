@@ -10,6 +10,14 @@ import 'package:inkwell/data/sync_service.dart';
 import 'package:inkwell/models/models.dart';
 
 void main() {
+  SyncMeta meta({int books = 1, int words = 1000}) => SyncMeta(
+        deviceId: 'dev',
+        deviceName: 'test',
+        at: DateTime.now(),
+        books: books,
+        words: words,
+      );
+
   group('字数统计', () {
     test('纯中文逐字计', () {
       expect(TextCounter.count('你好世界'), 4);
@@ -154,10 +162,16 @@ void main() {
     });
   });
 
-  group('同步（空壳）', () {
-    test('没填地址直接失败，不会假装成功', () async {
+  group('同步（演示实现）', () {
+    final cfg = SyncConfig(
+      url: 'https://dav.example.com/dav/',
+      user: 'u',
+      token: 'p',
+    );
+
+    test('配置不全直接失败，不会假装成功', () async {
       final svc = StubSyncService(stepDelay: Duration.zero);
-      final r = await svc.push(SyncConfig());
+      final r = await svc.push(SyncConfig(), meta: meta());
       expect(r.ok, isFalse);
       expect(r.stage, SyncStage.failed);
       expect(r.message, contains('地址'));
@@ -165,39 +179,127 @@ void main() {
 
     test('协议不合法要拦住', () async {
       final svc = StubSyncService(stepDelay: Duration.zero);
-      final r = await svc.test(SyncConfig(url: 'ftp://x/y'));
-      expect(r.ok, isFalse);
-      // 反向用例：https 地址应通过
-      final ok = await svc.test(SyncConfig(url: 'https://dav.example.com/dav/'));
+      final bad = await svc.probe(SyncConfig(
+        url: 'ftp://x/y',
+        user: 'u',
+        token: 'p',
+      ));
+      expect(bad.ok, isFalse);
+      expect(bad.error, contains('http'));
+      // 反向用例：合法的 https 配置应通过
+      final ok = await svc.probe(cfg);
       expect(ok.ok, isTrue);
+    });
+
+    test('缺账号或密码也要拦住（不能等到 401 才发现）', () {
+      expect(validateSyncConfig(SyncConfig(url: 'https://a/b')), contains('账号'));
+      expect(
+        validateSyncConfig(SyncConfig(url: 'https://a/b', user: 'u')),
+        contains('密码'),
+      );
+      expect(validateSyncConfig(cfg), isNull);
     });
 
     test('完整走完阶段，并明确标注为演示', () async {
       final svc = StubSyncService(stepDelay: Duration.zero);
       final stages = <SyncStage>[];
-      final r = await svc.push(
-        SyncConfig(url: 'https://dav.example.com/dav/'),
-        onProgress: (p) => stages.add(p.stage),
-      );
+      final r = await svc.push(cfg, meta: meta(), onProgress: (p) => stages.add(p.stage));
       expect(r.ok, isTrue);
-      expect(stages.first, SyncStage.preparing);
+      expect(stages, contains(SyncStage.packing));
       expect(stages.last, SyncStage.done);
-      expect(stages, contains(SyncStage.transferring));
-      // 关键：空壳必须自曝身份，不能伪装成真的上传了
-      expect(r.demo, isTrue);
-      expect(r.message, contains('未真正上传'));
+      // 关键：演示实现必须自曝身份，不能伪装成真的上传了
+      expect(r.message, contains('未上传'));
     });
 
     test('中途取消返回 cancelled', () async {
       final svc = StubSyncService(stepDelay: const Duration(milliseconds: 80));
-      final future = svc.push(SyncConfig(url: 'https://dav.example.com/dav/'));
+      final future = svc.push(cfg, meta: meta());
       await Future<void>.delayed(const Duration(milliseconds: 30));
       svc.cancel();
       final r = await future;
       expect(r.ok, isFalse);
       expect(r.stage, SyncStage.cancelled);
     });
+  });
 
+  group('同步决策', () {
+    final t0 = DateTime.parse('2026-01-01T10:00:00');
+
+    test('远端没有快照时上传', () {
+      expect(
+        planSync(localAt: t0, lastPushAt: null, remoteAt: null, remoteExists: false, hasLocalBooks: true),
+        SyncPlan.upload,
+      );
+    });
+
+    test('本机没有书时下载', () {
+      expect(
+        planSync(localAt: null, lastPushAt: null, remoteAt: t0, remoteExists: true, hasLocalBooks: false),
+        SyncPlan.download,
+      );
+    });
+
+    test('只有本机动过就上传', () {
+      expect(
+        planSync(
+          localAt: t0.add(const Duration(minutes: 5)),
+          lastPushAt: t0,
+          remoteAt: t0,
+          remoteExists: true,
+          hasLocalBooks: true,
+        ),
+        SyncPlan.upload,
+      );
+    });
+
+    test('只有远端动过就下载', () {
+      expect(
+        planSync(
+          localAt: t0,
+          lastPushAt: t0,
+          remoteAt: t0.add(const Duration(minutes: 5)),
+          remoteExists: true,
+          hasLocalBooks: true,
+        ),
+        SyncPlan.download,
+      );
+    });
+
+    test('两边都动过要报冲突，绝不静默覆盖', () {
+      expect(
+        planSync(
+          localAt: t0.add(const Duration(minutes: 5)),
+          lastPushAt: t0,
+          remoteAt: t0.add(const Duration(minutes: 6)),
+          remoteExists: true,
+          hasLocalBooks: true,
+        ),
+        SyncPlan.conflict,
+      );
+    });
+
+    test('刚上传完的几秒误差不算远端有新改动', () {
+      expect(
+        planSync(
+          localAt: t0.add(const Duration(seconds: 1)),
+          lastPushAt: t0,
+          remoteAt: t0.subtract(const Duration(seconds: 1)),
+          remoteExists: true,
+          hasLocalBooks: true,
+        ),
+        SyncPlan.upToDate,
+      );
+    });
+
+    test('都没有改动时无事可做', () {
+      expect(
+        planSync(localAt: t0, lastPushAt: t0, remoteAt: t0, remoteExists: true, hasLocalBooks: true),
+        SyncPlan.upToDate,
+      );
+    });
+  });
+
+  group('同步记录', () {
     test('历史记录只保留上限条数', () {
       final h = SyncHistory(maxRecords: 3);
       for (var i = 0; i < 10; i++) {
@@ -251,5 +353,6 @@ void main() {
       expect(d.preview, '');
     });
   });
+
 
 }

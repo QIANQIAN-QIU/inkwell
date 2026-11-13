@@ -144,8 +144,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 padding: EdgeInsets.fromLTRB(16, 8, 16, 16),
                 child: Text(
                   '墨匣 · 本地优先的小说写作工具\n'
-                  '正文按章分文件存储，不依赖账号即可写作。同步为预留能力：链路已就绪、服务端未接入，'
-                  '本版本不会向任何服务器上传内容。',
+                  '正文按章分文件存储，不依赖账号即可写作。同步走标准 WebDAV，'
+                  '你可以把书稿放在坚果云、群晖或自己的 Nextcloud 上，不经过第三方服务器。',
                   style: TextStyle(fontSize: 11.5, color: AppColors.inkSoft, height: 1.7),
                 ),
               ),
@@ -387,7 +387,7 @@ class _SyncBlockState extends State<_SyncBlock> {
   late final TextEditingController _url;
   late final TextEditingController _user;
   late final TextEditingController _token;
-  bool _showAdvanced = false;
+  bool _showConfig = false;
   String _message = '';
 
   @override
@@ -397,6 +397,8 @@ class _SyncBlockState extends State<_SyncBlock> {
     _url = TextEditingController(text: c.url);
     _user = TextEditingController(text: c.user);
     _token = TextEditingController(text: c.token);
+    // 没配过的人一进来就该看见该填什么，而不是先点开一个小三角
+    _showConfig = !c.configured;
   }
 
   @override
@@ -407,36 +409,134 @@ class _SyncBlockState extends State<_SyncBlock> {
     super.dispose();
   }
 
-  Future<void> _save(AppState state) async {
+  Future<AppState> _save() async {
+    final state = AppScope.read(context);
     final c = state.sync
       ..url = _url.text.trim()
       ..user = _user.text.trim()
       ..token = _token.text.trim();
     await state.saveSyncConfig(c);
+    return state;
   }
 
-  Future<void> _run(Future<SyncResult> Function(AppState) action) async {
+  Future<void> _run(Future<void> Function(AppState) action) async {
     if (AppScope.read(context).syncing) return;
-    final state = AppScope.read(context);
-    await _save(state);
-    final r = await action(state);
+    final state = await _save();
+    await action(state);
     if (!mounted) return;
-    setState(() => _message = r.message);
+    setState(() => _message = state.sync.lastResult);
     widget.onChanged();
-    if (!r.ok) {
-      toast(context, r.message);
-    } else if (r.demo) {
-      toast(context, '演示流程已完成（未联网）');
+  }
+
+  Future<void> _test() => _run((s) async {
+        final r = await s.testSync();
+        if (!mounted) return;
+        if (r.ok) {
+          toast(context, r.message);
+        } else {
+          toast(context, r.message);
+        }
+      });
+
+  Future<void> _smart() async {
+    if (AppScope.read(context).syncing) return;
+    final state = await _save();
+    final choice = await state.syncSmart();
+    if (!mounted) return;
+
+    if (choice.needsChoice) {
+      final pick = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('两边都改过了'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '云端和本机在上次同步后都有新内容。整包同步只能选一边，另一边的改动会进本机备份。',
+                style: TextStyle(fontSize: 12.5, height: 1.7, color: AppColors.inkSoft),
+              ),
+              if (choice.remote != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.paper,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.line, width: 0.6),
+                  ),
+                  child: Text(
+                    '云端：${choice.remote!.deviceName} · ${_fmtTime(choice.remote!.at.toIso8601String())}\n'
+                    '${choice.remote!.summary}',
+                    style: const TextStyle(fontSize: 11.5, height: 1.7, color: AppColors.inkSoft),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('先不处理')),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'pull'),
+              child: const Text('用云端覆盖本机'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'push'),
+              child: const Text('用本机覆盖云端'),
+            ),
+          ],
+        ),
+      );
+      if (pick == 'push') {
+        await state.syncPush();
+      } else if (pick == 'pull') {
+        final ok = await confirm(
+          context,
+          title: '确认用云端覆盖本机？',
+          message: '本机当前数据会先自动备份，再被云端快照替换。',
+          confirm: '覆盖',
+          danger: true,
+        );
+        if (!ok) return;
+        await state.syncPull();
+      }
     } else {
-      toast(context, r.message);
+      final r = choice.result;
+      if (r != null) toast(context, r.message);
     }
+    if (!mounted) return;
+    setState(() => _message = state.sync.lastResult);
+    widget.onChanged();
+  }
+
+  Future<void> _push() => _run((s) async {
+        final r = await s.syncPush();
+        if (mounted) toast(context, r.message);
+      });
+
+  Future<void> _pull() async {
+    final ok = await confirm(
+      context,
+      title: '用云端快照覆盖本机？',
+      message: '本机当前数据会先自动备份一份，再被云端内容替换。这个操作不能撤销，但可以从备份恢复。',
+      confirm: '覆盖',
+      danger: true,
+    );
+    if (!ok) return;
+    await _run((s) async {
+      final r = await s.syncPull();
+      if (mounted) toast(context, r.message);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
+    final c = state.sync;
     final progress = state.syncProgress;
     final busy = state.syncing;
+    final remoteAt = DateTime.tryParse(c.remoteAt);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(22, 6, 22, 14),
@@ -456,9 +556,25 @@ class _SyncBlockState extends State<_SyncBlock> {
                     color: AppColors.accentSoft,
                     borderRadius: BorderRadius.circular(4),
                   ),
-                  child: const Text('预留',
+                  child: const Text('WebDAV',
                       style: TextStyle(fontSize: 9.5, color: AppColors.accent, height: 1.5)),
                 ),
+                const Spacer(),
+                if (c.enabled && c.configured)
+                  Row(
+                    children: [
+                      Icon(
+                        c.lastResult.contains('失败') ? Icons.error_outline : Icons.cloud_done_outlined,
+                        size: 13,
+                        color: c.lastResult.contains('失败') ? AppColors.danger : AppColors.ok,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        c.lastSyncAt.isEmpty ? '待首次同步' : '已同步 ${_ago(c.lastSyncAt)}',
+                        style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft),
+                      ),
+                    ],
+                  ),
               ],
             ),
           ),
@@ -473,69 +589,97 @@ class _SyncBlockState extends State<_SyncBlock> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  '本版本所有书稿只存在本机，不依赖账号即可写作。'
-                  '同步链路（配置校验 → 打包 → 传输 → 落盘）已打通，服务端尚未接入，'
-                  '当前按钮只会走一遍流程演示，不会上传任何内容。',
+                  '书稿同步到你自己的 WebDAV 目录（坚果云、群晖、Nextcloud 都行），'
+                  '不经过任何第三方服务器。地址与账号只存在本机。',
                   style: TextStyle(fontSize: 11.5, color: AppColors.inkSoft, height: 1.65),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
-                      child: Text('启用同步',
-                          style: const TextStyle(fontSize: 13.5, color: AppColors.ink)),
+                      child: Text('启用同步', style: const TextStyle(fontSize: 13.5)),
                     ),
                     Switch.adaptive(
-                      value: state.sync.enabled && _url.text.trim().isNotEmpty,
+                      value: c.enabled && c.configured,
                       activeThumbColor: AppColors.accent,
                       onChanged: busy
                           ? null
                           : (v) async {
-                              if (v && _url.text.trim().isEmpty) {
-                                setState(() => _showAdvanced = true);
-                                toast(context, '先填写服务器地址');
+                              if (v && !c.configured) {
+                                setState(() => _showConfig = true);
+                                toast(context, '先把地址、账号、应用密码填完整');
                                 return;
                               }
-                              await _save(state);
-                              final c = state.sync..enabled = v;
-                              await state.saveSyncConfig(c);
+                              final st = await _save();
+                              final cfg = st.sync..enabled = v;
+                              await st.saveSyncConfig(cfg);
                               widget.onChanged();
                             },
                     ),
                   ],
                 ),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text('自动上传', style: const TextStyle(fontSize: 13.5)),
+                    ),
+                    Switch.adaptive(
+                      value: c.autoSync,
+                      activeThumbColor: AppColors.accent,
+                      onChanged: busy
+                          ? null
+                          : (v) async {
+                              final st = await _save();
+                              final cfg = st.sync..autoSync = v;
+                              await st.saveSyncConfig(cfg);
+                              widget.onChanged();
+                            },
+                    ),
+                  ],
+                ),
+                const Padding(
+                  padding: EdgeInsets.only(left: 0, bottom: 4),
+                  child: Text(
+                    '自动上传只在切后台或每 10 分钟检查一次，且只上传不下载 —— 不会在你写作时偷偷换掉正文。',
+                    style: TextStyle(fontSize: 10.5, color: AppColors.inkSoft, height: 1.55),
+                  ),
+                ),
                 InkWell(
-                  onTap: () => setState(() => _showAdvanced = !_showAdvanced),
+                  onTap: () => setState(() => _showConfig = !_showConfig),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Row(
                       children: [
-                        Icon(_showAdvanced ? Icons.expand_less : Icons.expand_more,
+                        Icon(_showConfig ? Icons.expand_less : Icons.expand_more,
                             size: 17, color: AppColors.inkSoft),
                         const SizedBox(width: 4),
                         const Text('服务器配置',
                             style: TextStyle(fontSize: 12.5, color: AppColors.inkSoft)),
                         const SizedBox(width: 6),
                         Text(
-                          _url.text.trim().isEmpty ? '未填写' : '已填写',
+                          c.configured ? c.host : '未填写',
                           style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft),
                         ),
                       ],
                     ),
                   ),
                 ),
-                if (_showAdvanced) ...[
+                if (_showConfig) ...[
                   const SizedBox(height: 4),
                   TextField(
                     controller: _url,
                     enabled: !busy,
                     decoration: const InputDecoration(
                       labelText: '服务器地址',
-                      hintText: 'https://dav.example.com/dav/inkwell/',
+                      hintText: 'https://dav.jianguoyun.com/dav/墨匣/',
+                      helperText: '必须以 http(s):// 开头，指向一个已存在的目录',
                       isDense: true,
                     ),
                     style: const TextStyle(fontSize: 12.5),
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (_) {
+                      setState(() {});
+                    },
                   ),
                   const SizedBox(height: 10),
                   Row(
@@ -546,6 +690,7 @@ class _SyncBlockState extends State<_SyncBlock> {
                           enabled: !busy,
                           decoration: const InputDecoration(labelText: '账号', isDense: true),
                           style: const TextStyle(fontSize: 12.5),
+                          onChanged: (_) => setState(() {}),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -554,8 +699,13 @@ class _SyncBlockState extends State<_SyncBlock> {
                           controller: _token,
                           enabled: !busy,
                           obscureText: true,
-                          decoration: const InputDecoration(labelText: '应用密码', isDense: true),
+                          decoration: const InputDecoration(
+                            labelText: '应用密码',
+                            helperText: '坚果云：账户信息 → 安全选项 → 添加应用',
+                            isDense: true,
+                          ),
                           style: const TextStyle(fontSize: 12.5),
+                          onChanged: (_) => setState(() {}),
                         ),
                       ),
                     ],
@@ -567,11 +717,13 @@ class _SyncBlockState extends State<_SyncBlock> {
                       const SizedBox(width: 5),
                       Expanded(
                         child: Text(
-                          '设备标识 ${_shortId(state.sync.deviceId)}',
+                          '设备 ${generateDeviceName()} · ${_shortId(c.deviceId)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft),
                         ),
                       ),
-                      const Text('用于多端区分，暂不可更改',
+                      const Text('用于判断哪台设备传的快照',
                           style: TextStyle(fontSize: 10, color: AppColors.inkSoft)),
                     ],
                   ),
@@ -612,60 +764,68 @@ class _SyncBlockState extends State<_SyncBlock> {
                   children: [
                     Expanded(
                       child: OutlinedButton(
-                        onPressed: busy ? null : () => _run((s) => s.testSync()),
+                        onPressed: busy ? null : _test,
                         style: OutlinedButton.styleFrom(
                           foregroundColor: AppColors.accent,
                           side: const BorderSide(color: AppColors.line),
                           padding: const EdgeInsets.symmetric(vertical: 12),
                         ),
-                        child: const Text('测试配置', style: TextStyle(fontSize: 12.5)),
+                        child: const Text('测试连接', style: TextStyle(fontSize: 12.5)),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: FilledButton(
-                        onPressed: busy ? null : () => _run((s) => s.syncPush()),
+                      flex: 2,
+                      child: FilledButton.icon(
+                        onPressed: busy ? null : _smart,
+                        icon: const Icon(Icons.sync, size: 16),
                         style: FilledButton.styleFrom(
                           padding: const EdgeInsets.symmetric(vertical: 12),
                         ),
-                        child: const Text('上传', style: TextStyle(fontSize: 12.5)),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: busy
-                            ? null
-                            : () async {
-                                final ok = await confirm(
-                                  context,
-                                  title: '用云端快照覆盖本机？',
-                                  message: '本机当前数据会先自动备份，再被替换。服务端接入后此操作不可撤销。',
-                                  confirm: '继续',
-                                  danger: true,
-                                );
-                                if (!ok) return;
-                                await _run((s) => s.syncPull());
-                              },
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.accent,
-                          side: const BorderSide(color: AppColors.line),
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                        ),
-                        child: const Text('下载', style: TextStyle(fontSize: 12.5)),
+                        label: const Text('立即同步', style: TextStyle(fontSize: 12.5)),
                       ),
                     ),
                   ],
                 ),
+                if (!busy) ...[
+                  const SizedBox(height: 2),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(
+                        onPressed: _push,
+                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                        child: const Text('覆盖上传', style: TextStyle(fontSize: 11.5)),
+                      ),
+                      Text(
+                        '·',
+                        style: TextStyle(fontSize: 11, color: AppColors.inkSoft),
+                      ),
+                      TextButton(
+                        onPressed: _pull,
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          foregroundColor: AppColors.danger,
+                        ),
+                        child: const Text('云端覆盖本机', style: TextStyle(fontSize: 11.5)),
+                      ),
+                    ],
+                  ),
+                ],
+                if (remoteAt != null || c.remoteWords > 0) ...[
+                  const SizedBox(height: 4),
+                  _metaRow(
+                    Icons.cloud_outlined,
+                    '云端快照',
+                    remoteAt == null
+                        ? '未知时间'
+                        : '${_fmtTime(c.remoteAt)} · ${c.remoteBooks} 部 / ${c.remoteWords} 字',
+                  ),
+                ],
                 if (_message.isNotEmpty) ...[
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   Text(_message,
                       style: const TextStyle(fontSize: 11.5, color: AppColors.inkSoft, height: 1.5)),
-                ],
-                if (state.sync.lastSyncAt.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text('上次同步：${_fmtTime(state.sync.lastSyncAt)}',
-                      style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
                 ],
                 if (state.syncHistory.records.isNotEmpty) ...[
                   const SizedBox(height: 12),
@@ -686,16 +846,14 @@ class _SyncBlockState extends State<_SyncBlock> {
                               ),
                               const SizedBox(width: 6),
                               Text('${r.directionLabel} · ${_fmtTime(r.at.toIso8601String())}',
-                                  style: const TextStyle(
-                                      fontSize: 10.5, color: AppColors.inkSoft)),
+                                  style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
                                   r.message,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontSize: 10.5, color: AppColors.inkSoft),
+                                  style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft),
                                 ),
                               ),
                             ],
@@ -714,17 +872,38 @@ class _SyncBlockState extends State<_SyncBlock> {
               borderRadius: BorderRadius.circular(10),
               border: Border.all(color: AppColors.line, width: 0.6),
             ),
-            child: const Row(
+            child: const Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.info_outline, size: 15, color: AppColors.inkSoft),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '同步策略（接入后生效）：整包覆盖式，不做行级合并。'
-                    '两台设备同时改同一章，以最后一次上传为准；覆盖前一律先在本机留一份快照。',
-                    style: TextStyle(fontSize: 11, color: AppColors.inkSoft, height: 1.6),
-                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.info_outline, size: 15, color: AppColors.inkSoft),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '同步是整包覆盖，不做行级合并：两台设备同时改同一章，以最后同步的那边为准，'
+                        '另一边可以在本机备份里找回。封面、人物、设定、大纲都会一起同步；'
+                        '章节历史、草稿、回收站只留在本机。',
+                        style: TextStyle(fontSize: 11, color: AppColors.inkSoft, height: 1.6),
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: 8),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.lock_outline, size: 15, color: AppColors.inkSoft),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '应用密码按 WebDAV 标准以 Basic Auth 发送，会明文保存在本机 sync.json 里。'
+                        '请使用服务商提供的「应用密码」，不要填登录密码。',
+                        style: TextStyle(fontSize: 11, color: AppColors.inkSoft, height: 1.6),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -734,8 +913,36 @@ class _SyncBlockState extends State<_SyncBlock> {
     );
   }
 
+  Widget _metaRow(IconData icon, String label, String value) {
+    return Row(
+      children: [
+        Icon(icon, size: 13, color: AppColors.inkSoft),
+        const SizedBox(width: 5),
+        Text('$label · ', style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
+        Expanded(
+          child: Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft),
+          ),
+        ),
+      ],
+    );
+  }
+
   String _shortId(String id) =>
       id.length <= 8 ? (id.isEmpty ? '未生成' : id) : id.substring(0, 8);
+
+  String _ago(String iso) {
+    final t = DateTime.tryParse(iso);
+    if (t == null) return iso;
+    final d = DateTime.now().difference(t);
+    if (d.inMinutes < 1) return '刚刚';
+    if (d.inMinutes < 60) return '${d.inMinutes} 分钟前';
+    if (d.inHours < 24) return '${d.inHours} 小时前';
+    return '${d.inDays} 天前';
+  }
 
   String _fmtTime(String iso) {
     final t = DateTime.tryParse(iso);

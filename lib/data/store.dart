@@ -61,6 +61,22 @@ class Store {
     await tmp.rename(target.path);
   }
 
+  /// 二进制原子写。同步下载的 zip 解出来的内容不能走 utf8，
+  /// 否则封面之类的二进制会被替换成问号。
+  static Future<void> writeBytes(String relative, List<int> content) async {
+    final target = file(relative);
+    final parent = target.parent;
+    if (!await parent.exists()) await parent.create(recursive: true);
+    final tmp = File('${target.path}.tmp');
+    await tmp.writeAsBytes(content, flush: true);
+    if (await target.exists()) {
+      try {
+        await target.delete();
+      } catch (_) {}
+    }
+    await tmp.rename(target.path);
+  }
+
   static Future<Map<String, dynamic>?> readJson(String relative) async {
     final raw = await readText(relative);
     if (raw == null || raw.trim().isEmpty) return null;

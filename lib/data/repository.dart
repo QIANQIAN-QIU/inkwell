@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -145,16 +144,34 @@ class Repository {
 
   // ---------- 备份 ----------
 
+  /// 只属于本机、不进备份也不参与同步的东西。
+  ///
+  /// - `backups/`：备份里再塞备份，体积会指数增长；
+  /// - `drafts/`：未确认的现场，带到另一台机器上只会制造假警报；
+  /// - `history/`：章节历史是本机的「时光机」，多端同步会把两边的快照搅在一起；
+  /// - `exports/`：导出的 TXT，随时能重新导出；
+  /// - `trash/`：回收站，恢复语义只在产生它的那台机器上成立；
+  /// - `sync.json` / `sync_history.json`：里面有服务器地址和密码，
+  ///   绝不能跟着快照上传到云端。
+  static const _localOnlyPrefixes = ['backups/', 'drafts/', 'history/', 'exports/', 'trash/'];
+  static const _localOnlyFiles = {'sync.json', 'sync_history.json'};
+
+  static bool isSyncedPath(String rel) {
+    if (_localOnlyFiles.contains(rel)) return false;
+    if (rel.endsWith('.corrupt') || rel.endsWith('.tmp')) return false;
+    for (final p in _localOnlyPrefixes) {
+      if (rel.startsWith(p)) return false;
+    }
+    return true;
+  }
+
   /// 打包整个数据目录（含章节目录），返回生成的文件。
   static Future<File> createBackup({String tag = ''}) async {
     final files = await Store.allFiles();
     final entries = <String, List<int>>{};
     for (final f in files) {
       final rel = Store.rel(f);
-      if (rel.startsWith('backups/')) continue;
-      // 草稿是「未确认的现场」，不进备份也不参与同步，
-      // 否则恢复旧备份时会把别的设备的半成品带进来。
-      if (rel.startsWith('drafts/')) continue;
+      if (!isSyncedPath(rel)) continue;
       entries[rel] = await f.readAsBytes();
     }
     final bytes = ZipUtil.pack(entries);
@@ -165,7 +182,73 @@ class Repository {
     return out;
   }
 
-  /// 恢复：先备份当前数据，再覆盖解包。
+  /// 同步用的快照：只含书稿与设定，不含凭据、历史、草稿。
+  static Future<Uint8List> packForSync() async {
+    final files = await Store.allFiles();
+    final entries = <String, List<int>>{};
+    for (final f in files) {
+      final rel = Store.rel(f);
+      if (!isSyncedPath(rel)) continue;
+      entries[rel] = await f.readAsBytes();
+    }
+    return ZipUtil.pack(entries);
+  }
+
+  /// 快照里最新的修改时间。用于判断「本机在两次同步之间有没有动过」。
+  static Future<DateTime?> newestSyncedWrite() async {
+    DateTime? newest;
+    for (final f in await Store.allFiles()) {
+      if (!isSyncedPath(Store.rel(f))) continue;
+      try {
+        final m = (await f.stat()).modified;
+        if (newest == null || m.isAfter(newest)) newest = m;
+      } catch (_) {}
+    }
+    return newest;
+  }
+
+  /// 覆盖式还原：先给本机留一份 before-sync 备份，再按快照重写。
+  ///
+  /// 远端是权威版本，所以快照里没有的书目录会被清掉 —— 这正是
+  /// 「在另一台设备上删了书，同步后这边也消失」的预期行为。
+  /// 万一删错，本机还有 before-sync 备份可以回滚。
+  static Future<void> applySync(Uint8List bytes) async {
+    final entries = ZipUtil.unpack(bytes);
+    if (entries.isEmpty) throw const FormatException('云端快照为空');
+    if (!entries.containsKey('library.json')) {
+      throw const FormatException('云端快照不完整（缺少 library.json）');
+    }
+    await createBackup(tag: 'before-sync');
+
+    final keepBooks = <String>{};
+    for (final key in entries.keys) {
+      if (key.startsWith('books/')) {
+        final parts = key.split('/');
+        if (parts.length >= 2) keepBooks.add(parts[1]);
+      }
+    }
+
+    final booksDir = Store.dir('books');
+    if (await booksDir.exists()) {
+      await for (final e in booksDir.list()) {
+        if (e is! Directory) continue;
+        final id = e.path.split(Platform.pathSeparator).last;
+        if (!keepBooks.contains(id)) {
+          await Store.deleteDir('books/$id');
+        }
+      }
+    }
+
+    for (final e in entries.entries) {
+      final path = e.key.replaceAll('..', '').replaceAll('\\', '/');
+      if (path.isEmpty) continue;
+      if (!isSyncedPath(path)) continue; // 防御：绝不写入凭据类文件
+      await Store.writeBytes(path, e.value);
+    }
+  }
+
+  /// 从本机备份文件回滚。与同步的差别是：备份里可能包含凭据，
+  /// 但这里只覆盖、不删除，凭据类文件依旧以当前配置为准。
   static Future<void> restoreFromZip(Uint8List bytes) async {
     final entries = ZipUtil.unpack(bytes);
     if (entries.isEmpty) throw const FormatException('备份文件为空');
@@ -173,7 +256,7 @@ class Repository {
     for (final e in entries.entries) {
       final path = e.key.replaceAll('..', '').replaceAll('\\', '/');
       if (path.isEmpty) continue;
-      await Store.writeText(path, utf8.decode(e.value, allowMalformed: true));
+      await Store.writeBytes(path, e.value);
     }
   }
 

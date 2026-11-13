@@ -21,9 +21,12 @@ class AppState extends ChangeNotifier {
   SyncProgress syncProgress = const SyncProgress(SyncStage.idle);
   bool loading = true;
 
-  /// 同步实现。当前默认是「不联网」的空壳，
-  /// 接后端时只替换这一处，界面和状态机都不动。
-  SyncService syncService = StubSyncService();
+  /// 同步实现：真实 WebDAV。打包 / 还原由仓库注入，
+  /// 这样同步层不知道「书稿存在哪」，测试里也能换成内存实现。
+  SyncService syncService = WebDavSyncService(
+    pack: Repository.packForSync,
+    apply: Repository.applySync,
+  );
 
   final Map<String, BookExtras> _extrasCache = {};
   Timer? _persistTimer;
@@ -310,6 +313,24 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 本机这份快照的说明书。
+  SyncMeta localMeta() {
+    var chapters = 0;
+    var words = 0;
+    for (final b in books) {
+      chapters += b.chapterCount;
+      words += b.words;
+    }
+    return SyncMeta(
+      deviceId: sync.deviceId,
+      deviceName: generateDeviceName(),
+      at: DateTime.now(),
+      books: books.length,
+      chapters: chapters,
+      words: words,
+    );
+  }
+
   Future<void> _record(String direction, SyncResult r) async {
     syncHistory.add(SyncRecord(
       at: DateTime.now(),
@@ -326,35 +347,147 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 测连接：真的发 PROPFIND，顺手把远端快照的摘要读回来。
   Future<SyncResult> testSync() async {
     if (syncing) return const SyncResult(ok: false, message: '正在同步中', stage: SyncStage.failed);
-    _setProgress(const SyncProgress(SyncStage.preparing, ratio: 0.2, message: '检查配置'));
-    final r = await syncService.test(sync);
+    _setProgress(const SyncProgress(SyncStage.connecting, ratio: 0.3, message: '探测服务器'));
+    final probe = await syncService.probe(sync);
     _setProgress(const SyncProgress(SyncStage.idle));
+
+    SyncResult r;
+    if (!probe.ok) {
+      r = SyncResult(ok: false, message: probe.error!, stage: SyncStage.failed);
+    } else if (!probe.exists) {
+      r = const SyncResult(ok: true, message: '连接正常，云端还没有快照', stage: SyncStage.done);
+    } else {
+      final m = probe.meta;
+      final at = probe.remoteAt;
+      r = SyncResult(
+        ok: true,
+        message: '连接正常 · 云端${m == null ? '有快照（无说明）' : '：${m.summary}'}'
+            '${at == null ? '' : ' · ${_agoLabel(at)}'}',
+        stage: SyncStage.done,
+      );
+    }
+    _cacheProbe(probe);
     await _record('test', r);
     return r;
   }
 
-  Future<SyncResult> syncPush() async {
+  void _cacheProbe(SyncProbe probe) {
+    if (!probe.ok || !probe.exists) return;
+    final at = probe.remoteAt;
+    if (at != null) sync.remoteAt = at.toIso8601String();
+    sync.remoteWords = probe.meta?.words ?? sync.remoteWords;
+    sync.remoteBooks = probe.meta?.books ?? sync.remoteBooks;
+  }
+
+  Future<SyncResult> syncPush({String direction = 'push'}) async {
     if (syncing) return const SyncResult(ok: false, message: '正在同步中', stage: SyncStage.failed);
-    final r = await syncService.push(sync, onProgress: _setProgress);
+    final meta = localMeta();
+    final r = await syncService.push(sync, meta: meta, onProgress: _setProgress);
     _setProgress(const SyncProgress(SyncStage.idle));
-    await _record('push', r);
+    if (r.ok) {
+      sync.lastPushAt = meta.at.toIso8601String();
+      sync.remoteAt = meta.at.toIso8601String();
+      sync.remoteWords = meta.words;
+      sync.remoteBooks = meta.books;
+    }
+    await _record(direction, r);
     return r;
   }
 
-  Future<SyncResult> syncPull() async {
+  Future<SyncResult> syncPull({String direction = 'pull'}) async {
     if (syncing) return const SyncResult(ok: false, message: '正在同步中', stage: SyncStage.failed);
     final r = await syncService.pull(sync, onProgress: _setProgress);
     _setProgress(const SyncProgress(SyncStage.idle));
-    await _record('pull', r);
+    if (r.ok) {
+      await reloadFromDisk();
+      // 刚拉下来的内容就是远端那份，记成本机已推送，
+      // 否则下次同步会把自己刚下载的文件当成「本机新改动」再传回去。
+      final now = DateTime.now();
+      sync.lastPushAt = now.toIso8601String();
+      sync.remoteAt = sync.remoteAt.isEmpty ? now.toIso8601String() : sync.remoteAt;
+    }
+    await _record(direction, r);
     return r;
+  }
+
+  /// 智能同步：先看两边谁动过，再决定推还是拉。
+  ///
+  /// 返回 [SyncChoice.needsChoice] 为 true 时，说明两边都改过，
+  /// 必须由用户选一边；这里绝不替用户做「丢掉哪份稿子」的决定。
+  Future<SyncChoice> syncSmart() async {
+    if (syncing) {
+      return SyncChoice(
+        plan: SyncPlan.upToDate,
+        result: const SyncResult(ok: false, message: '正在同步中', stage: SyncStage.failed),
+      );
+    }
+    _setProgress(const SyncProgress(SyncStage.preparing, ratio: 0.1, message: '读取远端状态'));
+    final probe = await syncService.probe(sync);
+    if (!probe.ok) {
+      _setProgress(const SyncProgress(SyncStage.idle));
+      final r = SyncResult(ok: false, message: probe.error!, stage: SyncStage.failed);
+      await _record('auto', r);
+      return SyncChoice(plan: SyncPlan.upToDate, result: r);
+    }
+    _cacheProbe(probe);
+    _setProgress(const SyncProgress(SyncStage.idle));
+
+    final localAt = await Repository.newestSyncedWrite();
+    final plan = planSync(
+      localAt: localAt,
+      lastPushAt: DateTime.tryParse(sync.lastPushAt),
+      remoteAt: probe.remoteAt,
+      remoteExists: probe.exists,
+      hasLocalBooks: books.isNotEmpty,
+    );
+
+    switch (plan) {
+      case SyncPlan.conflict:
+        return SyncChoice(plan: plan, remote: probe.meta, needsChoice: true);
+      case SyncPlan.upload:
+        return SyncChoice(plan: plan, result: await syncPush(direction: 'auto'));
+      case SyncPlan.download:
+        return SyncChoice(plan: plan, result: await syncPull(direction: 'auto'));
+      case SyncPlan.upToDate:
+        const r = SyncResult(ok: true, message: '已是最新，无需同步', stage: SyncStage.done);
+        await _record('auto', r);
+        return SyncChoice(plan: plan, result: r);
+    }
+  }
+
+  /// 自动同步：只在「开启了同步 + 开了自动」且本机确实有改动时上传。
+  ///
+  /// 刻意不做自动下载 —— 后台悄悄把用户正在写的书换掉，
+  /// 是这类工具能犯的最严重的错误。
+  Future<void> autoSync() async {
+    if (!sync.enabled || !sync.autoSync || !sync.configured) return;
+    if (syncing || loading) return;
+    final lastPush = DateTime.tryParse(sync.lastPushAt);
+    if (lastPush == null) return; // 第一次同步必须由用户手动发起
+    final localAt = await Repository.newestSyncedWrite();
+    if (localAt == null || !localAt.isAfter(lastPush.add(const Duration(seconds: 3)))) return;
+    final r = await syncPush(direction: 'auto');
+    if (!r.ok) {
+      // 后台失败不弹窗，留在历史里，避免写作中途被打断
+      notifyListeners();
+    }
   }
 
   void cancelSync() {
     syncService.cancel();
     _setProgress(const SyncProgress(SyncStage.cancelled));
     notifyListeners();
+  }
+
+  String _agoLabel(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.inMinutes < 1) return '刚刚';
+    if (d.inMinutes < 60) return '${d.inMinutes} 分钟前';
+    if (d.inHours < 24) return '${d.inHours} 小时前';
+    return '${d.inDays} 天前';
   }
 
   // ---------------- 内部 ----------------
@@ -381,8 +514,24 @@ class AppState extends ChangeNotifier {
   }
 }
 
-const _cnNums = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+/// 智能同步的结果：走哪条路、结果如何，以及是否卡在「两边都改过」。
+class SyncChoice {
+  const SyncChoice({
+    required this.plan,
+    this.result,
+    this.remote,
+    this.needsChoice = false,
+  });
 
+  final SyncPlan plan;
+  final SyncResult? result;
+  final SyncMeta? remote;
+  final bool needsChoice;
+
+  bool get ok => result?.ok ?? false;
+}
+
+const _cnNums = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
 String _cnNum(int n) {
   if (n <= 10) return n == 10 ? '十' : _cnNums[n];
   if (n < 20) return '十${_cnNums[n - 10]}';

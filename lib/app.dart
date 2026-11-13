@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'core/theme.dart';
@@ -52,16 +54,38 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _index = 0;
+  Timer? _autoSyncTimer;
 
   static const _pages = [ShelfPage(), StatsPage(), ToolsPage(), SettingsPage()];
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // 首帧之后再弹，避免和书架初次布局抢同一帧
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkPendingDrafts());
+    // 桌面上没有「退出前」这种可靠时机，靠定时器兜住长时间写作
+    _autoSyncTimer = Timer.periodic(const Duration(minutes: 10), (_) {
+      if (!mounted) return;
+      AppScope.read(context).autoSync();
+    });
+  }
+
+  @override
+  void dispose() {
+    _autoSyncTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 切后台 / 最小化时本机数据可能刚写过，顺手推一次
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      if (mounted) AppScope.read(context).autoSync();
+    }
   }
 
   /// 草稿只在「正文没能成功落盘」时才会残留，

@@ -383,8 +383,17 @@ class SyncConfig {
   String url;
   String user;
   String token;
-  /// ISO 时间
+  /// ISO 时间：最近一次成功上传 / 下载
   String lastSyncAt;
+
+  /// ISO 时间：本机最近一次成功上传。用于判断「本机在同步之后又改过」。
+  String lastPushAt;
+
+  /// 远端快照的生成时间与摘要（缓存自 meta，断网时也能展示）
+  String remoteAt;
+  int remoteWords;
+  int remoteBooks;
+
   String lastResult;
   bool autoSync;
   String deviceId;
@@ -395,10 +404,23 @@ class SyncConfig {
     this.user = '',
     this.token = '',
     this.lastSyncAt = '',
+    this.lastPushAt = '',
+    this.remoteAt = '',
+    this.remoteWords = 0,
+    this.remoteBooks = 0,
     this.lastResult = '',
     this.autoSync = true,
     this.deviceId = '',
   });
+
+  /// 地址、账号、密码是否齐全。只做格式判断，不联网。
+  bool get configured =>
+      url.trim().isNotEmpty && user.trim().isNotEmpty && token.trim().isNotEmpty;
+
+  String get host {
+    final uri = Uri.tryParse(url.trim());
+    return uri != null && uri.host.isNotEmpty ? uri.host : '未配置';
+  }
 
   Map<String, dynamic> toJson() => {
         'enabled': enabled,
@@ -406,6 +428,10 @@ class SyncConfig {
         'user': user,
         'token': token,
         'lastSyncAt': lastSyncAt,
+        'lastPushAt': lastPushAt,
+        'remoteAt': remoteAt,
+        'remoteWords': remoteWords,
+        'remoteBooks': remoteBooks,
         'lastResult': lastResult,
         'autoSync': autoSync,
         'deviceId': deviceId,
@@ -417,6 +443,10 @@ class SyncConfig {
         user: (j['user'] ?? '') as String,
         token: (j['token'] ?? '') as String,
         lastSyncAt: (j['lastSyncAt'] ?? '') as String,
+        lastPushAt: (j['lastPushAt'] ?? '') as String,
+        remoteAt: (j['remoteAt'] ?? '') as String,
+        remoteWords: (j['remoteWords'] as num?)?.toInt() ?? 0,
+        remoteBooks: (j['remoteBooks'] as num?)?.toInt() ?? 0,
         lastResult: (j['lastResult'] ?? '') as String,
         autoSync: j['autoSync'] != false,
         deviceId: (j['deviceId'] ?? '') as String,
