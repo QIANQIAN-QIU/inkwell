@@ -1,0 +1,417 @@
+import 'package:flutter/material.dart';
+
+import '../core/theme.dart';
+
+/// 页面大标题区。
+class PageHeader extends StatelessWidget {
+  const PageHeader({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.actions = const [],
+    this.padding = const EdgeInsets.fromLTRB(22, 22, 22, 12),
+  });
+
+  final String title;
+  final String? subtitle;
+  final List<Widget> actions;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: padding,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.2,
+                    color: AppColors.ink,
+                  ),
+                ),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle!,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: AppColors.inkSoft,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          ...actions,
+        ],
+      ),
+    );
+  }
+}
+
+class EmptyState extends StatelessWidget {
+  const EmptyState({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.description,
+    this.action,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? description;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    // 顺序很重要：滚动容器在外、居中在内。
+    // 反过来写，SingleChildScrollView 会把宽度收缩到内容宽度，整块会歪向一侧。
+    return SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                width: 66,
+                height: 66,
+                decoration: const BoxDecoration(
+                  color: AppColors.accentSoft,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, size: 30, color: AppColors.accent),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (description != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  description!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: AppColors.inkSoft,
+                    height: 1.6,
+                  ),
+                ),
+              ],
+              if (action != null) ...[const SizedBox(height: 20), action!],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 用书名的第一个字 + 种子色生成封面，无需图片资源。
+class BookCover extends StatelessWidget {
+  const BookCover({
+    super.key,
+    required this.title,
+    required this.seed,
+    this.width = 116,
+    this.radius = 8,
+    this.showSpine = true,
+  });
+
+  final String title;
+  final int seed;
+  final double width;
+  final double radius;
+  final bool showSpine;
+
+  @override
+  Widget build(BuildContext context) {
+    final hue = (seed % 360).abs().toDouble();
+    final c1 = HSLColor.fromAHSL(1, hue, 0.28, 0.42).toColor();
+    final c2 = HSLColor.fromAHSL(1, (hue + 26) % 360, 0.32, 0.26).toColor();
+    final first = title.trim().isEmpty
+        ? '书'
+        : String.fromCharCode(title.trim().runes.first);
+
+    return Container(
+      width: width,
+      height: width * 1.38,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [c1, c2],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.14),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Stack(
+        children: [
+          if (showSpine)
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: width * 0.07,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.horizontal(
+                    left: Radius.circular(radius),
+                  ),
+                ),
+              ),
+            ),
+          Positioned(
+            left: width * 0.12,
+            right: width * 0.12,
+            top: width * 0.14,
+            child: Container(
+              height: 1,
+              color: Colors.white.withValues(alpha: 0.28),
+            ),
+          ),
+          Center(
+            child: Text(
+              first,
+              style: TextStyle(
+                fontSize: width * 0.34,
+                color: Colors.white.withValues(alpha: 0.92),
+                fontWeight: FontWeight.w300,
+                height: 1,
+              ),
+            ),
+          ),
+          Positioned(
+            left: width * 0.12,
+            right: width * 0.12,
+            bottom: width * 0.12,
+            child: Text(
+              title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: width * 0.085,
+                color: Colors.white.withValues(alpha: 0.78),
+                height: 1.3,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 统一的文本输入对话框。
+Future<String?> promptText(
+  BuildContext context, {
+  required String title,
+  String? hint,
+  String initial = '',
+  int maxLines = 1,
+  String confirm = '确定',
+}) {
+  final controller = TextEditingController(text: initial);
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(title),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLines: maxLines,
+          minLines: maxLines > 1 ? 3 : 1,
+          decoration: InputDecoration(hintText: hint ?? ''),
+          onSubmitted: maxLines == 1 ? (v) => Navigator.pop(ctx, v) : null,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, controller.text),
+          child: Text(confirm),
+        ),
+      ],
+    ),
+  );
+}
+
+Future<bool> confirm(
+  BuildContext context, {
+  required String title,
+  String? message,
+  String confirm = '确定',
+  bool danger = false,
+}) async {
+  final r = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(title),
+      content: message == null ? null : Text(message),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          style: TextButton.styleFrom(
+            foregroundColor: danger ? AppColors.danger : AppColors.accent,
+          ),
+          child: Text(confirm),
+        ),
+      ],
+    ),
+  );
+  return r ?? false;
+}
+
+void toast(BuildContext context, String message) {
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
+    );
+}
+
+/// 首页的「继续写作」条。
+class ContinueBar extends StatelessWidget {
+  const ContinueBar({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.trailing,
+  });
+
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.line, width: 0.8),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: AppColors.accentSoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.edit_note,
+                  color: AppColors.accent,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.inkSoft,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              trailing ??
+                  const Icon(
+                    Icons.chevron_right,
+                    color: AppColors.inkSoft,
+                    size: 20,
+                  ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class TagDot extends StatelessWidget {
+  const TagDot({
+    super.key,
+    required this.label,
+    this.color = AppColors.accentSoft,
+    this.textColor = AppColors.accent,
+  });
+
+  final String label;
+  final Color color;
+  final Color textColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(fontSize: 10.5, color: textColor, height: 1.4),
+      ),
+    );
+  }
+}
