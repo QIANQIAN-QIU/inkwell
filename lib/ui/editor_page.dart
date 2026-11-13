@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../app.dart';
 import '../core/theme.dart';
+import '../core/names.dart';
 import '../core/wordcount.dart';
 import '../data/repository.dart';
 import '../data/sensitive.dart';
@@ -12,6 +13,7 @@ import '../data/store.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
 import 'common.dart';
+import 'lock_page.dart';
 
 /// 沉浸写作页。
 ///
@@ -94,7 +96,13 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
     // 资料随编辑器一起加载，写作中途查设定不再等 IO
     _extras = await state.extras(widget.bookId);
+    _controller.cardNames = _extras!.characters
+        .map((e) => e.name.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
     _controller.words = state.sensitiveWords;
+    _controller.markCards = _prefs.autoMarkCards;
+    _controller.paragraphFocus = _prefs.paragraphFocus;
 
     final body = await state.loadBody(widget.bookId, widget.chapterId);
     if (!mounted) return;
@@ -292,7 +300,21 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                           return Center(
                             child: SizedBox(
                               width: contentWidth,
-                              child: TextField(
+                              child: Stack(
+                                children: [
+                                  if (_prefs.gridLines)
+                                    Positioned.fill(
+                                      child: IgnorePointer(
+                                        child: CustomPaint(
+                                          painter: _GridPainter(
+                                            lineHeight: _prefs.fontSize * _prefs.lineHeight,
+                                            color: _palette.divider.withValues(alpha: 0.5),
+                                            top: 14,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  TextField(
                                 controller: _controller,
                                 focusNode: _focus,
                                 scrollController: _scroll,
@@ -312,7 +334,12 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                                   forceStrutHeight: true,
                                 ),
                                 inputFormatters: [
-                                  if (_prefs.autoIndent) _IndentFormatter(),
+                                  _WriteFormatter(
+                                    autoIndent: _prefs.autoIndent,
+                                    blankLine: _prefs.blankLineBetweenParagraphs,
+                                    autoPair: _prefs.autoPairPunctuation,
+                                    cnEnSpace: _prefs.spaceBetweenCnEn,
+                                  ),
                                 ],
                                 decoration: InputDecoration(
                                   border: InputBorder.none,
@@ -328,6 +355,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                                     height: _prefs.lineHeight,
                                   ),
                                 ),
+                                  ),
+                                ],
                               ),
                             ),
                           );
@@ -459,11 +488,22 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               const PopupMenuItem(value: 'prev', child: Text('上一章')),
               const PopupMenuItem(value: 'next', child: Text('下一章')),
               const PopupMenuItem(value: 'find', child: Text('查找替换')),
+              const PopupMenuItem(value: 'selectAll', child: Text('全选')),
+              const PopupMenuItem(value: 'cut', child: Text('剪切')),
+              const PopupMenuItem(value: 'copy', child: Text('复制')),
+              const PopupMenuItem(value: 'paste', child: Text('粘贴')),
+              const PopupMenuItem(value: 'bottom', child: Text('定位到末尾')),
               const PopupMenuItem(value: 'reformat', child: Text('一键排版')),
+              const PopupMenuItem(value: 'divider', child: Text('插入分割线')),
+              const PopupMenuItem(value: 'layout', child: Text('排版设置')),
+              const PopupMenuItem(value: 'names', child: Text('随机取名')),
+              const PopupMenuItem(value: 'royalty', child: Text('稿费预测')),
               const PopupMenuItem(value: 'done', child: Text('标记完成 / 取消')),
               const PopupMenuItem(value: 'export', child: Text('导出本章')),
               const PopupMenuItem(value: 'history', child: Text('历史版本')),
               const PopupMenuItem(value: 'sensitive', child: Text('敏感词检查')),
+              const PopupMenuItem(value: 'lock', child: Text('强制锁定')),
+              const PopupMenuItem(value: 'pomodoro', child: Text('番茄钟')),
               const PopupMenuItem(value: 'focus', child: Text('专注模式')),
             ],
           ),
@@ -1275,6 +1315,25 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         await _jumpChapter(value == 'prev' ? -1 : 1);
       case 'find':
         _openFind();
+      case 'selectAll':
+        _controller.selection = TextSelection(baseOffset: 0, extentOffset: _controller.text.length);
+        _focus.requestFocus();
+      case 'cut':
+        await _copySelection(cut: true);
+      case 'copy':
+        await _copySelection();
+      case 'paste':
+        await _pasteFromClipboard();
+      case 'bottom':
+        _scrollToBottom();
+      case 'divider':
+        _insertDivider();
+      case 'layout':
+        await _openLayoutSettings();
+      case 'names':
+        await _quickNames();
+      case 'royalty':
+        await _showRoyalty();
       case 'reformat':
         _reformat();
       case 'done':
@@ -1290,9 +1349,308 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         await _openHistory();
       case 'sensitive':
         await _openSensitive();
+      case 'lock':
+        await _flush(force: true);
+        if (mounted) await showLockDialog(context);
+      case 'pomodoro':
+        await _flush(force: true);
+        if (mounted) await showPomodoroSheet(context);
       case 'focus':
         setState(() => _immersive = true);
     }
+  }
+
+  // ---------------- 编辑辅助 ----------------
+
+  Future<void> _copySelection({bool cut = false}) async {
+    final sel = _controller.selection;
+    if (!sel.isValid || sel.isCollapsed) {
+      toast(context, '先选中一段文字');
+      return;
+    }
+    final text = _controller.text.substring(sel.start, sel.end);
+    await Clipboard.setData(ClipboardData(text: text));
+    if (cut) {
+      _controller.value = TextEditingValue(
+        text: _controller.text.replaceRange(sel.start, sel.end, ''),
+        selection: TextSelection.collapsed(offset: sel.start),
+      );
+      _focus.requestFocus();
+    }
+    if (mounted) toast(context, cut ? '已剪切' : '已复制 ${text.length} 字');
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text;
+    if (text == null || text.isEmpty) return;
+    final sel = _controller.selection;
+    final start = sel.isValid ? sel.start : _controller.text.length;
+    final end = sel.isValid ? sel.end : _controller.text.length;
+    _controller.value = TextEditingValue(
+      text: _controller.text.replaceRange(start, end, text),
+      selection: TextSelection.collapsed(offset: start + text.length),
+    );
+    _focus.requestFocus();
+  }
+
+  void _scrollToBottom() {
+    if (!_scroll.hasClients) return;
+    _scroll.animateTo(
+      _scroll.position.maxScrollExtent,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOut,
+    );
+    _focus.requestFocus();
+  }
+
+  void _insertDivider() {
+    final sel = _controller.selection;
+    final at = sel.isValid ? sel.start : _controller.text.length;
+    final raw = _controller.text;
+    final prefix = at > 0 && !raw.substring(0, at).endsWith('\n') ? '\n' : '';
+    final insert = '$prefix　　　　＊　　＊　　＊\n';
+    _controller.value = TextEditingValue(
+      text: raw.replaceRange(at, sel.isValid ? sel.end : at, insert),
+      selection: TextSelection.collapsed(offset: at + insert.length),
+    );
+    _focus.requestFocus();
+  }
+
+  Future<void> _showRoyalty() async {
+    final state = _state;
+    if (state == null) return;
+    final book = _book;
+    final ctrl = TextEditingController(text: '50');
+    final price = await showDialog<double>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('稿费预测'),
+        content: SizedBox(
+          width: 360,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('本章 $_words 字 · 全书 ${book?.words ?? 0} 字',
+                  style: const TextStyle(fontSize: 12.5, height: 1.7)),
+              const SizedBox(height: 10),
+              TextField(
+                controller: ctrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: '千字单价（元）', isDense: true),
+                style: const TextStyle(fontSize: 12.5),
+              ),
+              const SizedBox(height: 8),
+              const Text('按签约保底/买断单价估算，不含平台分成与税。',
+                  style: TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, double.tryParse(ctrl.text.trim()) ?? 50),
+            child: const Text('算一下'),
+          ),
+        ],
+      ),
+    );
+    if (price == null || !mounted) return;
+    final chapterFee = _words / 1000 * price;
+    final bookFee = (book?.words ?? 0) / 1000 * price;
+    final days = _words <= 0 ? 0 : (book?.targetWords ?? 0) / (_words == 0 ? 1 : _words);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('稿费预测'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _feeRow('本章', '¥ ${chapterFee.toStringAsFixed(1)}'),
+            _feeRow('全书', '¥ ${bookFee.toStringAsFixed(0)}'),
+            if (days > 0) _feeRow('按本章日更写满目标', '约 ${days.toStringAsFixed(0)} 天'),
+            const SizedBox(height: 8),
+            const Text('仅供参考，实际以合同为准。',
+                style: TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
+          ],
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('好'))],
+      ),
+    );
+  }
+
+  Widget _feeRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          Text(label, style: const TextStyle(fontSize: 12.5, color: AppColors.inkSoft)),
+          const Spacer(),
+          Text(value, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _quickNames() async {
+    final gen = NameGen();
+    var mode = '人名';
+    var names = gen.generate(mode);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('随机取名'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  children: NameGen.modes
+                      .map((m) => ChoiceChip(
+                            label: Text(m, style: const TextStyle(fontSize: 11)),
+                            selected: mode == m,
+                            showCheckmark: false,
+                            selectedColor: AppColors.accent,
+                            labelStyle: TextStyle(
+                                fontSize: 11, color: mode == m ? Colors.white : AppColors.inkSoft),
+                            onSelected: (_) => setLocal(() {
+                              mode = m;
+                              names = gen.generate(mode);
+                            }),
+                          ))
+                      .toList(),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: names
+                      .map((n) => ActionChip(
+                            label: Text(n, style: const TextStyle(fontSize: 12.5, letterSpacing: 1)),
+                            onPressed: () {
+                              final sel = _controller.selection;
+                              final at = sel.isValid ? sel.start : _controller.text.length;
+                              _controller.value = TextEditingValue(
+                                text: _controller.text.replaceRange(
+                                    at, sel.isValid ? sel.end : at, n),
+                                selection: TextSelection.collapsed(offset: at + n.length),
+                              );
+                              Navigator.pop(ctx);
+                              _focus.requestFocus();
+                            },
+                          ))
+                      .toList(),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => setLocal(() => names = gen.generate(mode)),
+              child: const Text('换一批'),
+            ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openLayoutSettings() async {
+    final state = _state;
+    if (state == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.paper,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          Widget sw(String title, String hint, bool value, ValueChanged<bool> onChanged) {
+            return SwitchListTile.adaptive(
+              dense: true,
+              title: Text(title, style: const TextStyle(fontSize: 13)),
+              subtitle: Text(hint, style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
+              value: value,
+              activeThumbColor: AppColors.accent,
+              onChanged: (v) async {
+                setLocal(() {});
+                await state.updatePrefs((p) {
+                  onChanged(v);
+                });
+                _prefs = state.prefs;
+                setState(() {});
+              },
+            );
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 12, 10, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(left: 12, bottom: 4),
+                    child: Text('排版与写作辅助',
+                        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                  ),
+                  sw('段间空一行', '回车后两段之间自动留空行', _prefs.blankLineBetweenParagraphs,
+                      (v) => _prefs.blankLineBetweenParagraphs = v),
+                  sw('自动配对标点', '键入 “ （ 《 时自动补右半边', _prefs.autoPairPunctuation,
+                      (v) => _prefs.autoPairPunctuation = v),
+                  sw('中英文之间加空格', '「他说OK」变成「他说 OK」', _prefs.spaceBetweenCnEn,
+                      (v) => _prefs.spaceBetweenCnEn = v),
+                  sw('段落聚焦', '当前段之外整体变淡', _prefs.paragraphFocus, (v) {
+                    _prefs.paragraphFocus = v;
+                    _controller.paragraphFocus = v;
+                  }),
+                  sw('背景网格线', '按行距画横线', _prefs.gridLines, (v) => _prefs.gridLines = v),
+                  sw('标记人物卡姓名', '正文里的角色名加虚线下划线', _prefs.autoMarkCards, (v) {
+                    _prefs.autoMarkCards = v;
+                    _controller.markCards = v;
+                  }),
+                  sw('打字机模式', '输入时保持光标行居中', _prefs.typewriter,
+                      (v) => _prefs.typewriter = v),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                    child: Row(
+                      children: [
+                        const Text('敏感词处理', style: TextStyle(fontSize: 13)),
+                        const Spacer(),
+                        DropdownButton<String>(
+                          value: _prefs.sensitiveMode,
+                          underline: const SizedBox.shrink(),
+                          style: const TextStyle(fontSize: 12, color: AppColors.ink),
+                          items: const [
+                            DropdownMenuItem(value: 'highlight', child: Text('只高亮')),
+                            DropdownMenuItem(value: 'mask', child: Text('替换为＊')),
+                            DropdownMenuItem(value: 'split', child: Text('加分隔线')),
+                          ],
+                          onChanged: (v) async {
+                            if (v == null) return;
+                            await state.updatePrefs((p) => p.sensitiveMode = v);
+                            setLocal(() {});
+                            setState(() => _prefs = state.prefs);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   /// 历史版本：每 3 分钟留一份，恢复前先把「现在」也存进历史，
@@ -1513,13 +1871,21 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                     Expanded(
                       child: FilledButton(
                         onPressed: () async {
-                          final masked = maskHits(_controller.text, hits);
+                          final masked = applySensitiveMode(
+                            _controller.text,
+                            hits,
+                            _prefs.sensitiveMode,
+                          );
                           _controller.text = masked;
                           _controller.selection =
                               TextSelection.collapsed(offset: masked.length);
                           await _flush(force: true);
                           if (ctx.mounted) Navigator.pop(ctx);
-                          if (mounted) toast(context, '已屏蔽 ${hits.length} 处');
+                          if (mounted) {
+                            toast(context, _prefs.sensitiveMode == 'split'
+                                ? '已用分隔符打断 ${hits.length} 处'
+                                : '已屏蔽 ${hits.length} 处');
+                          }
                         },
                         style: FilledButton.styleFrom(
                           backgroundColor: AppColors.danger,
@@ -1658,17 +2024,21 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     final text = _controller.text;
     final lines = text.split('\n');
     var changed = 0;
-    final formatted = lines
-        .map((l) {
-          final t = l.trim();
-          if (t.isEmpty) return '';
-          if (t.startsWith('　　')) return t;
-          changed++;
-          return '　　$t';
-        })
-        .join('\n');
-    if (changed == 0) {
-      toast(context, '段落缩进已经是标准格式');
+    final paragraphs = <String>[];
+    for (final l in lines) {
+      final t = l.trim();
+      if (t.isEmpty) continue;
+      if (!t.startsWith('　　')) changed++;
+      paragraphs.add('　　$t');
+    }
+    if (paragraphs.isEmpty) {
+      toast(context, '正文是空的');
+      return;
+    }
+    // 段间空一行：原版的「段落之间自动空一行」，排版时一并规范
+    final formatted = paragraphs.join(_prefs.blankLineBetweenParagraphs ? '\n\n' : '\n');
+    if (changed == 0 && formatted == text) {
+      toast(context, '段落格式已经是标准格式');
       return;
     }
     _controller.value = TextEditingValue(
@@ -1693,33 +2063,106 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   }
 }
 
-/// 回车后自动补全角缩进，避免手敲空格。
-class _IndentFormatter extends TextInputFormatter {
+/// 写作输入时的实时排版：
+/// - 回车补两个全角空格（可再空一行）
+/// - 键入 “ （ 《 【 「 『 自动补右半边
+/// - 中文与英文/数字之间自动补空格
+///
+/// 这些都在 formatter 里做，而不是在 onChange 里回写 controller ——
+/// 后者会让输入法组字中断，中文输入体验直接报废。
+class _WriteFormatter extends TextInputFormatter {
+  _WriteFormatter({
+    required this.autoIndent,
+    required this.blankLine,
+    required this.autoPair,
+    required this.cnEnSpace,
+  });
+
+  final bool autoIndent;
+  final bool blankLine;
+  final bool autoPair;
+  final bool cnEnSpace;
+
+  static const _pairs = {
+    '“': '”',
+    '‘': '’',
+    '（': '）',
+    '《': '》',
+    '【': '】',
+    '「': '」',
+    '『': '』',
+    '〔': '〕',
+  };
+
+  static bool _isAsciiWord(int c) =>
+      (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A);
+
+  static bool _isHan(int c) =>
+      (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF);
+
   @override
   TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
     final added = newValue.text.length - oldValue.text.length;
     if (added != 1 || !newValue.selection.isCollapsed) return newValue;
     final offset = newValue.selection.baseOffset;
     if (offset <= 0 || offset > newValue.text.length) return newValue;
-    if (newValue.text[offset - 1] != '\n') return newValue;
-    final before = newValue.text.substring(0, offset - 1);
-    final atLineStart = before.isEmpty || before.endsWith('\n');
-    if (!atLineStart) return newValue;
-    final text = '${newValue.text.substring(0, offset)}　　${newValue.text.substring(offset)}';
-    return TextEditingValue(
-      text: text,
-      selection: TextSelection.collapsed(offset: offset + 2),
-    );
+
+    final inserted = newValue.text[offset - 1];
+    var text = newValue.text;
+    var caret = offset;
+
+    // 自动配对括号/引号
+    if (autoPair && _pairs.containsKey(inserted)) {
+      final closer = _pairs[inserted]!;
+      final next = offset < text.length ? text[offset] : '';
+      if (next != closer) {
+        text = '${text.substring(0, offset)}$closer${text.substring(offset)}';
+        caret = offset;
+      }
+    }
+
+    // 中英文之间补空格
+    if (cnEnSpace && caret > 0 && caret <= text.length) {
+      final prev = caret > 1 ? text.codeUnitAt(caret - 2) : 0;
+      final cur = text.codeUnitAt(caret - 1);
+      final prevChar = prev == 0 ? '' : String.fromCharCode(prev);
+      if ((_isHan(prev) && _isAsciiWord(cur)) || (_isAsciiWord(prev) && _isHan(cur))) {
+        if (prevChar != ' ' && prevChar != '\u3000') {
+          text = '${text.substring(0, caret - 1)} ${text.substring(caret - 1)}';
+          caret += 1;
+        }
+      }
+    }
+
+    // 回车补缩进
+    if (autoIndent && text[caret - 1] == '\n') {
+      final before = text.substring(0, caret - 1);
+      final atLineStart = before.isEmpty || before.endsWith('\n');
+      if (atLineStart) {
+        final indent = blankLine ? '\n　　' : '　　';
+        text = '${text.substring(0, caret)}$indent${text.substring(caret)}';
+        caret += indent.length;
+      }
+    }
+
+    if (text == newValue.text && caret == offset) return newValue;
+    return TextEditingValue(text: text, selection: TextSelection.collapsed(offset: caret));
   }
 }
 
-/// 带敏感词高亮的输入控制器。
+/// 带标注的输入控制器：敏感词、人物卡姓名、段落聚焦都在这里合成。
 ///
-/// 只在「非输入法组字」时重建 span：组字过程中替换文本样式
-/// 会让候选框位置抖动，这也是 Flutter 官方对 buildTextSpan 的建议。
+/// 只用一个 TextSpan 树，而不是叠几层 Widget —— 叠层会让光标、
+/// 选区和输入法候选框全部错位。
+///
+/// 组字期间一律回退默认实现：这个阶段替换样式会让候选框乱跳。
 class _SensitiveController extends TextEditingController {
   List<String> words = const [];
+  List<String> cardNames = const [];
+  bool markCards = true;
+  bool paragraphFocus = false;
   Color highlight = const Color(0x2EE06A5E);
+  Color cardColor = const Color(0xFF8A6A3B);
 
   @override
   TextSpan buildTextSpan({
@@ -1729,27 +2172,131 @@ class _SensitiveController extends TextEditingController {
   }) {
     final text = this.text;
     final composing = value.composing;
-    if (words.isEmpty || text.isEmpty || (composing.isValid && !composing.isCollapsed)) {
+    if (text.isEmpty || (composing.isValid && !composing.isCollapsed)) {
       return super.buildTextSpan(context: context, style: style, withComposing: withComposing);
     }
-    final hits = findHits(text, words);
-    if (hits.isEmpty) return TextSpan(text: text, style: style);
+
+    final ranges = <_MarkRange>[];
+
+    for (final h in findHits(text, words)) {
+      ranges.add(_MarkRange(h.start, h.end, bg: highlight));
+    }
+
+    if (markCards) {
+      final names = cardNames.where((e) => e.trim().length >= 2).toSet().toList()
+        ..sort((a, b) => b.length.compareTo(a.length));
+      for (final name in names) {
+        var from = 0;
+        while (from < text.length) {
+          final i = text.indexOf(name, from);
+          if (i < 0) break;
+          ranges.add(_MarkRange(
+            i,
+            i + name.length,
+            color: cardColor,
+            decoration: TextDecoration.underline,
+            decorationStyle: TextDecorationStyle.dotted,
+          ));
+          from = i + name.length;
+        }
+      }
+    }
+
+    final caret = value.selection.isValid ? value.selection.baseOffset : -1;
+    if (paragraphFocus && caret >= 0 && caret <= text.length) {
+      final start = text.lastIndexOf('\n', caret == 0 ? 0 : caret - 1) + 1;
+      var end = text.indexOf('\n', caret);
+      if (end < 0) end = text.length;
+      final dimColor = (style?.color ?? Colors.black).withValues(alpha: 0.28);
+      if (start > 0) ranges.add(_MarkRange(0, start, color: dimColor));
+      if (end < text.length) ranges.add(_MarkRange(end, text.length, color: dimColor));
+    }
+
+    if (ranges.isEmpty) return TextSpan(text: text, style: style);
+
+    final bounds = <int>{0, text.length};
+    for (final r in ranges) {
+      bounds.add(r.start);
+      bounds.add(r.end);
+    }
+    final points = bounds.toList()..sort();
 
     final children = <TextSpan>[];
-    var cursor = 0;
-    for (final h in hits) {
-      if (h.start > cursor) {
-        children.add(TextSpan(text: text.substring(cursor, h.start)));
+    for (var i = 0; i + 1 < points.length; i++) {
+      final a = points[i];
+      final b = points[i + 1];
+      if (b <= a) continue;
+      Color? bg;
+      Color? color;
+      TextDecoration? deco;
+      TextDecorationStyle? decoStyle;
+      for (final r in ranges) {
+        if (r.start <= a && r.end >= b) {
+          if (r.bg != null) bg = r.bg;
+          if (r.color != null) color = r.color;
+          if (r.decoration != null) {
+            deco = r.decoration;
+            decoStyle = r.decorationStyle;
+          }
+        }
       }
       children.add(TextSpan(
-        text: text.substring(h.start, h.end),
-        style: TextStyle(backgroundColor: highlight),
+        text: text.substring(a, b),
+        style: (bg == null && color == null && deco == null)
+            ? null
+            : TextStyle(
+                backgroundColor: bg,
+                color: color,
+                decoration: deco,
+                decorationStyle: decoStyle,
+                decorationColor: cardColor,
+              ),
       ));
-      cursor = h.end;
-    }
-    if (cursor < text.length) {
-      children.add(TextSpan(text: text.substring(cursor)));
     }
     return TextSpan(style: style, children: children);
   }
+}
+
+class _MarkRange {
+  const _MarkRange(
+    this.start,
+    this.end, {
+    this.bg,
+    this.color,
+    this.decoration,
+    this.decorationStyle,
+  });
+
+  final int start;
+  final int end;
+  final Color? bg;
+  final Color? color;
+  final TextDecoration? decoration;
+  final TextDecorationStyle? decorationStyle;
+}
+
+/// 编辑区背景网格线。
+class _GridPainter extends CustomPainter {
+  _GridPainter({required this.lineHeight, required this.color, required this.top});
+
+  final double lineHeight;
+  final Color color;
+  final double top;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (lineHeight <= 0) return;
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 0.5;
+    var y = top + lineHeight;
+    while (y < size.height) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+      y += lineHeight;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GridPainter old) =>
+      old.lineHeight != lineHeight || old.color != color || old.top != top;
 }

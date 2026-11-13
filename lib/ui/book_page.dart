@@ -8,6 +8,7 @@ import '../core/wordcount.dart';
 import '../data/store.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
+import 'book_info_dialog.dart';
 import 'book_tabs.dart';
 import 'common.dart';
 import 'editor_page.dart';
@@ -101,38 +102,69 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
   }
 
   Future<void> _export(BuildContext context, AppState state, Book book) async {
-    final fmt = await showModalBottomSheet<String>(
+    var withSynopsis = book.synopsis.isNotEmpty;
+    var withVolumes = book.volumes.length > 1;
+    var blankBetween = true;
+    final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.description_outlined),
-              title: const Text('导出全书 TXT'),
-              subtitle: const Text('按卷章顺序合并为纯文本'),
-              onTap: () => Navigator.pop(ctx, 'txt'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('导出全书'),
+          content: SizedBox(
+            width: 380,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('共 ${book.volumes.length} 卷 / ${book.chapterCount} 章 · ${groupDigits(book.words)} 字',
+                    style: const TextStyle(fontSize: 12, color: AppColors.inkSoft)),
+                const SizedBox(height: 6),
+                SwitchListTile.adaptive(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('包含作品简介', style: TextStyle(fontSize: 13)),
+                  value: withSynopsis,
+                  activeThumbColor: AppColors.accent,
+                  onChanged: (v) => setLocal(() => withSynopsis = v),
+                ),
+                SwitchListTile.adaptive(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('包含卷名', style: TextStyle(fontSize: 13)),
+                  value: withVolumes,
+                  activeThumbColor: AppColors.accent,
+                  onChanged: (v) => setLocal(() => withVolumes = v),
+                ),
+                SwitchListTile.adaptive(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('章节之间空一行', style: TextStyle(fontSize: 13)),
+                  value: blankBetween,
+                  activeThumbColor: AppColors.accent,
+                  onChanged: (v) => setLocal(() => blankBetween = v),
+                ),
+              ],
             ),
-            ListTile(
-              leading: const Icon(Icons.list_alt),
-              title: const Text('导出目录 + 正文'),
-              subtitle: const Text('带章节标题与缩进'),
-              onTap: () => Navigator.pop(ctx, 'txt_toc'),
-            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('导出')),
           ],
         ),
       ),
     );
-    if (fmt == null) return;
+    if (ok != true) return;
 
     final buf = StringBuffer();
     buf.writeln(book.title);
-    if (book.synopsis.isNotEmpty) buf.writeln('\n${book.synopsis}\n');
+    if (withSynopsis && book.synopsis.isNotEmpty) buf.writeln('\n${book.synopsis}');
     for (final v in book.volumes) {
-      if (book.volumes.length > 1) buf.writeln('\n${v.title}\n');
+      if (blankBetween) buf.writeln();
+      if (withVolumes) buf.writeln('\n${v.title}');
       for (final c in v.chapters) {
         final body = await state.loadBody(book.id, c.id);
-        buf.writeln('\n${c.title}\n');
+        if (blankBetween) buf.writeln();
+        buf.writeln(c.title);
         buf.writeln(_indentBody(body));
       }
     }
@@ -234,41 +266,21 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
   }
 
   Future<void> _editBookInfo(BuildContext context, AppState state, Book book) async {
-    final title = TextEditingController(text: book.title);
-    final synopsis = TextEditingController(text: book.synopsis);
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('作品信息'),
-        content: SizedBox(
-          width: 420,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(controller: title, decoration: const InputDecoration(labelText: '书名')),
-              const SizedBox(height: 12),
-              TextField(
-                controller: synopsis,
-                maxLines: 4,
-                minLines: 3,
-                decoration: const InputDecoration(labelText: '简介'),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(
-            onPressed: () {
-              state.updateBook(book, title: title.text.trim(), synopsis: synopsis.text.trim());
-              Navigator.pop(ctx);
-            },
-            child: const Text('保存'),
-          ),
-        ],
-      ),
+    final r = await showBookInfoDialog(context, book: book);
+    if (r == null) return;
+    await state.updateBook(
+      book,
+      title: r.title,
+      channel: r.channel,
+      genre: r.genre,
+      synopsis: r.synopsis,
+      tags: r.tags,
+      targetWords: r.targetWords,
+      coverPath: r.coverPath,
     );
   }
+
+
 }
 
 class _BookHeader extends StatelessWidget {
@@ -284,7 +296,7 @@ class _BookHeader extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          BookCover(title: book.title, seed: book.coverSeed, width: 64, radius: 6),
+          BookCover(title: book.title, seed: book.coverSeed, width: 64, radius: 6, imagePath: book.coverPath),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
@@ -292,12 +304,25 @@ class _BookHeader extends StatelessWidget {
               children: [
                 Row(
                   children: [
+                    TagDot(label: book.channel),
+                    const SizedBox(width: 4),
                     TagDot(label: book.genre),
                     const SizedBox(width: 6),
                     Text('${book.volumes.length} 卷 · ${book.chapterCount} 章',
                         style: const TextStyle(fontSize: 11.5, color: AppColors.inkSoft)),
                   ],
                 ),
+                if (book.tags.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Wrap(
+                      spacing: 4,
+                      children: book.tags
+                          .map((t) => Text('#$t',
+                              style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft)))
+                          .toList(),
+                    ),
+                  ),
                 const SizedBox(height: 8),
                 Text(
                   book.synopsis.isEmpty ? '还没有简介' : book.synopsis,
@@ -321,6 +346,29 @@ class _BookHeader extends StatelessWidget {
                         style: const TextStyle(fontSize: 12, color: AppColors.inkSoft)),
                   ],
                 ),
+                if (book.targetWords > 0) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(2),
+                          child: LinearProgressIndicator(
+                            value: book.targetProgress,
+                            minHeight: 4,
+                            backgroundColor: AppColors.line,
+                            valueColor: const AlwaysStoppedAnimation(AppColors.accent),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '目标 ${groupDigits(book.targetWords)} · ${(book.targetProgress * 100).toStringAsFixed(0)}%',
+                        style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -551,6 +599,14 @@ class _CatalogTabState extends State<_CatalogTab> {
               },
             ),
             ListTile(
+              leading: const Icon(Icons.swap_vert),
+              title: const Text('拖动排序'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _reorderSheet(context, state, book, volume);
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.arrow_upward),
               title: const Text('上移'),
               onTap: () async {
@@ -577,6 +633,82 @@ class _CatalogTabState extends State<_CatalogTab> {
               },
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _reorderSheet(
+      BuildContext context, AppState state, Book book, Volume volume) async {
+    final ids = volume.chapters.map((e) => e.id).toList();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.paper,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SizedBox(
+          height: 480,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 10, 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.swap_vert, size: 18, color: AppColors.accent),
+                    const SizedBox(width: 6),
+                    Text('调整《${volume.title}》章节顺序',
+                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                    const Spacer(),
+                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('完成')),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: StatefulBuilder(
+                  builder: (ctx, setLocal) => ReorderableListView.builder(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
+                    itemCount: ids.length,
+                    onReorder: (oldIndex, newIndex) async {
+                      setLocal(() {
+                        if (newIndex > oldIndex) newIndex -= 1;
+                        final id = ids.removeAt(oldIndex);
+                        ids.insert(newIndex, id);
+                      });
+                      await state.reorderChapters(book, volume.id, oldIndex, newIndex);
+                    },
+                    itemBuilder: (ctx, i) {
+                      final ch = volume.chapters.firstWhere((e) => e.id == ids[i]);
+                      return Container(
+                        key: ValueKey(ids[i]),
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: AppColors.surface,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: AppColors.line, width: 0.7),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.drag_indicator, size: 17, color: AppColors.inkSoft),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(ch.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13)),
+                            ),
+                            Text('${ch.words} 字',
+                                style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

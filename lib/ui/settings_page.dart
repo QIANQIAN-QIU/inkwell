@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app.dart';
 import '../core/theme.dart';
@@ -8,6 +9,7 @@ import '../data/store.dart';
 import '../data/sync_service.dart';
 import '../state/app_state.dart';
 import 'common.dart';
+import 'lock_page.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -77,6 +79,14 @@ class _SettingsPageState extends State<SettingsPage> {
                     .value,
                 onTap: () => _pickFont(state),
               ),
+              _tile(
+                icon: Icons.font_download_outlined,
+                title: '自定义字体文件',
+                value: state.prefs.customFontPath.isEmpty
+                    ? '未加载（支持 .ttf / .otf 路径）'
+                    : state.prefs.customFontPath,
+                onTap: () => _loadCustomFont(state),
+              ),
               _switch(
                 title: '段首自动缩进',
                 subtitle: '回车换段时自动补两个全角空格',
@@ -94,6 +104,72 @@ class _SettingsPageState extends State<SettingsPage> {
                 subtitle: '关闭后只统计汉字与英文单词',
                 value: state.prefs.countPunctuation,
                 onChanged: (v) => state.updatePrefs((p) => p.countPunctuation = v),
+              ),
+            ]),
+            _block('排版与码字', [
+              _switch(
+                title: '段间空一行',
+                subtitle: '回车另起一段时中间留一空行',
+                value: state.prefs.blankLineBetweenParagraphs,
+                onChanged: (v) => state.updatePrefs((p) => p.blankLineBetweenParagraphs = v),
+              ),
+              _switch(
+                title: '自动配对标点',
+                subtitle: '键入 “ （ 《 时自动补右半边',
+                value: state.prefs.autoPairPunctuation,
+                onChanged: (v) => state.updatePrefs((p) => p.autoPairPunctuation = v),
+              ),
+              _switch(
+                title: '中英文之间加空格',
+                subtitle: '「他说OK」→「他说 OK」',
+                value: state.prefs.spaceBetweenCnEn,
+                onChanged: (v) => state.updatePrefs((p) => p.spaceBetweenCnEn = v),
+              ),
+              _switch(
+                title: '段落聚焦',
+                subtitle: '当前段之外整体变淡',
+                value: state.prefs.paragraphFocus,
+                onChanged: (v) => state.updatePrefs((p) => p.paragraphFocus = v),
+              ),
+              _switch(
+                title: '背景网格线',
+                subtitle: '按行距画横线，接近稿纸',
+                value: state.prefs.gridLines,
+                onChanged: (v) => state.updatePrefs((p) => p.gridLines = v),
+              ),
+              _switch(
+                title: '标记人物卡姓名',
+                subtitle: '正文里的角色名加虚线下划线',
+                value: state.prefs.autoMarkCards,
+                onChanged: (v) => state.updatePrefs((p) => p.autoMarkCards = v),
+              ),
+              _tile(
+                icon: Icons.gpp_maybe_outlined,
+                title: '敏感词处理方式',
+                value: switch (state.prefs.sensitiveMode) {
+                  'mask' => '替换为等长＊',
+                  'split' => '首字 + 分隔线',
+                  _ => '只高亮，不改正文',
+                },
+                onTap: () => _pickSensitiveMode(state),
+              ),
+              _tile(
+                icon: Icons.timer_outlined,
+                title: '番茄钟',
+                value: state.pomodoro.running
+                    ? '${state.pomodoro.resting ? '休息' : '专注'}中 · ${state.pomodoro.clock}'
+                    : '${state.pomodoro.workMinutes} 分钟专注 / ${state.pomodoro.restMinutes} 分钟休息',
+                onTap: () => showPomodoroSheet(context),
+              ),
+              _tile(
+                icon: Icons.lock_outline,
+                title: '强制锁定',
+                value: state.lockActive
+                    ? '锁定中 · ${state.writerLock.summary}'
+                    : '字数 / 时间 / 混合 / 随机',
+                onTap: state.lockActive
+                    ? () => toast(context, '目标完成前无法修改，长按锁屏上的按钮可放弃')
+                    : () => showLockDialog(context),
               ),
             ]),
             _block('数据', [
@@ -213,6 +289,71 @@ class _SettingsPageState extends State<SettingsPage> {
       activeThumbColor: AppColors.accent,
       onChanged: onChanged,
     );
+  }
+
+  Future<void> _pickSensitiveMode(AppState state) async {
+    final pick = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: const Text('只高亮，不改正文'),
+              subtitle: const Text('最安全，导出时保留原词'),
+              trailing: state.prefs.sensitiveMode == 'highlight' ? const Icon(Icons.check, size: 18, color: AppColors.accent) : null,
+              onTap: () => Navigator.pop(ctx, 'highlight'),
+            ),
+            ListTile(
+              title: const Text('替换为等长 ＊'),
+              subtitle: const Text('保持字数不变，适合直接发平台'),
+              trailing: state.prefs.sensitiveMode == 'mask' ? const Icon(Icons.check, size: 18, color: AppColors.accent) : null,
+              onTap: () => Navigator.pop(ctx, 'mask'),
+            ),
+            ListTile(
+              title: const Text('加分隔线'),
+              subtitle: const Text('「霸气」→「霸·」，保留可读性'),
+              trailing: state.prefs.sensitiveMode == 'split' ? const Icon(Icons.check, size: 18, color: AppColors.accent) : null,
+              onTap: () => Navigator.pop(ctx, 'split'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (pick == null) return;
+    await state.updatePrefs((p) => p.sensitiveMode = pick);
+  }
+
+  /// 从本地加载字体文件。用 FontLoader 注册成独立 family，
+  /// 不依赖 asset 打包，用户换字体不用重新编译。
+  Future<void> _loadCustomFont(AppState state) async {
+    final path = await promptText(
+      context,
+      title: '字体文件路径',
+      hint: r'D://字体//霞鹜文楷.ttf',
+      initial: state.prefs.customFontPath,
+    );
+    if (path == null) return;
+    final p = path.trim();
+    if (p.isEmpty) return;
+    final file = File(p);
+    if (!await file.exists()) {
+      if (mounted) toast(context, '找不到这个文件');
+      return;
+    }
+    try {
+      final bytes = await file.readAsBytes();
+      final family = 'CustomFont${p.hashCode.abs()}';
+      final loader = FontLoader(family)..addFont(Future.value(ByteData.view(bytes.buffer)));
+      await loader.load();
+      await state.updatePrefs((pref) {
+        pref.customFontPath = p;
+        pref.fontFamily = family;
+      });
+      if (mounted) toast(context, '字体已加载');
+    } catch (e) {
+      if (mounted) toast(context, '字体加载失败：$e');
+    }
   }
 
   void _pickTheme(AppState state) {

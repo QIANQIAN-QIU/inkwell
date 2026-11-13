@@ -5,6 +5,7 @@ import '../core/theme.dart';
 import '../core/wordcount.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
+import 'book_info_dialog.dart';
 import 'book_page.dart';
 import 'search_page.dart';
 import 'common.dart';
@@ -216,15 +217,16 @@ class _ShelfPageState extends State<ShelfPage> {
 
   Future<void> _createBook(BuildContext context) async {
     final state = AppScope.read(context);
-    final result = await showDialog<_NewBookResult>(
-      context: context,
-      builder: (_) => const _NewBookDialog(),
-    );
+    final result = await showBookInfoDialog(context);
     if (result == null) return;
     final book = state.createBook(
       title: result.title,
+      channel: result.channel,
       genre: result.genre,
       synopsis: result.synopsis,
+      tags: result.tags,
+      targetWords: result.targetWords,
+      coverPath: result.coverPath,
     );
     if (!context.mounted) return;
     Navigator.of(
@@ -337,113 +339,6 @@ class _BookTile extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _NewBookResult {
-  final String title;
-  final String genre;
-  final String synopsis;
-  _NewBookResult(this.title, this.genre, this.synopsis);
-}
-
-class _NewBookDialog extends StatefulWidget {
-  const _NewBookDialog();
-
-  @override
-  State<_NewBookDialog> createState() => _NewBookDialogState();
-}
-
-class _NewBookDialogState extends State<_NewBookDialog> {
-  final _title = TextEditingController();
-  final _synopsis = TextEditingController();
-  String _genre = '玄幻';
-
-  static const _genres = [
-    '玄幻',
-    '仙侠',
-    '都市',
-    '历史',
-    '科幻',
-    '悬疑',
-    '言情',
-    '游戏',
-    '短篇',
-    '其他',
-  ];
-
-  @override
-  void dispose() {
-    _title.dispose();
-    _synopsis.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('新建作品'),
-      content: SizedBox(
-        width: 420,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: _title,
-              autofocus: true,
-              decoration: const InputDecoration(hintText: '书名'),
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: _genres
-                  .map(
-                    (g) => ChoiceChip(
-                      label: Text(g),
-                      selected: _genre == g,
-                      onSelected: (_) => setState(() => _genre = g),
-                      labelStyle: TextStyle(
-                        fontSize: 12,
-                        color: _genre == g ? Colors.white : AppColors.inkSoft,
-                      ),
-                      selectedColor: AppColors.accent,
-                      showCheckmark: false,
-                    ),
-                  )
-                  .toList(),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _synopsis,
-              maxLines: 3,
-              minLines: 2,
-              decoration: const InputDecoration(hintText: '一句话简介（可后补）'),
-              style: const TextStyle(fontSize: 13),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () {
-            final t = _title.text.trim();
-            if (t.isEmpty) return;
-            Navigator.pop(
-              context,
-              _NewBookResult(t, _genre, _synopsis.text.trim()),
-            );
-          },
-          child: const Text('创建'),
-        ),
-      ],
     );
   }
 }

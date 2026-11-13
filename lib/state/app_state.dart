@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -10,6 +12,7 @@ import '../data/store.dart';
 import '../data/sync_service.dart';
 import '../data/sensitive.dart';
 import '../data/trash.dart';
+import '../data/writer_lock.dart';
 import '../models/models.dart';
 
 /// 全局状态：书库、统计、偏好、同步。
@@ -26,6 +29,13 @@ class AppState extends ChangeNotifier {
 
   /// 用户自己维护的敏感词表（不同平台标准不同，不内置词库）
   List<String> sensitiveWords = [];
+
+  /// 强制锁定与番茄钟
+  WriterLock writerLock = WriterLock();
+  PomodoroState pomodoro = PomodoroState();
+  Timer? _lockTicker;
+  bool _foreground = true;
+  int _lockSaveCounter = 0;
 
   /// 同步实现：真实 WebDAV。打包 / 还原由仓库注入，
   /// 这样同步层不知道「书稿存在哪」，测试里也能换成内存实现。
@@ -53,6 +63,10 @@ class AppState extends ChangeNotifier {
             .where((e) => e.trim().isNotEmpty)
             .toList() ??
         [];
+    writerLock = await LockStore.load();
+    final pomoRaw = await Store.readText('pomodoro.json');
+    if (pomoRaw != null) pomodoro = PomodoroState.fromJsonString(pomoRaw);
+    _syncTicker();
     loading = false;
     notifyListeners();
   }
@@ -66,12 +80,24 @@ class AppState extends ChangeNotifier {
 
   // ---------------- 书 ----------------
 
-  Book createBook({required String title, String genre = '玄幻', String synopsis = ''}) {
+  Book createBook({
+    required String title,
+    String channel = '男频',
+    String genre = '玄幻',
+    String synopsis = '',
+    List<String> tags = const [],
+    int targetWords = 0,
+    String coverPath = '',
+  }) {
     final book = Book(
       id: Repository.newId(),
       title: title.trim().isEmpty ? '未命名作品' : title.trim(),
+      channel: channel,
       genre: genre,
       synopsis: synopsis,
+      tags: tags,
+      targetWords: targetWords,
+      coverPath: coverPath,
       volumes: [
         Volume(id: Repository.newId(), title: '第一卷', chapters: []),
       ],
@@ -81,10 +107,23 @@ class AppState extends ChangeNotifier {
     return book;
   }
 
-  Future<void> updateBook(Book book, {String? title, String? genre, String? synopsis}) async {
+  Future<void> updateBook(
+    Book book, {
+    String? title,
+    String? channel,
+    String? genre,
+    String? synopsis,
+    List<String>? tags,
+    int? targetWords,
+    String? coverPath,
+  }) async {
     if (title != null) book.title = title;
+    if (channel != null) book.channel = channel;
     if (genre != null) book.genre = genre;
     if (synopsis != null) book.synopsis = synopsis;
+    if (tags != null) book.tags = tags;
+    if (targetWords != null) book.targetWords = targetWords;
+    if (coverPath != null) book.coverPath = coverPath;
     book.updatedAt = DateTime.now();
     await _persist();
   }
@@ -237,6 +276,17 @@ class AppState extends ChangeNotifier {
     book.updatedAt = DateTime.now();
     await _persist();
     return chapters.length;
+  }
+
+  /// 拖动排序：按 ReorderableListView 的语义把被拖的那章插到新位置。
+  Future<void> reorderChapters(Book book, String volumeId, int oldIndex, int newIndex) async {
+    final volume = book.volumes.where((v) => v.id == volumeId).firstOrNull;
+    if (volume == null) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (oldIndex < 0 || oldIndex >= volume.chapters.length) return;
+    final item = volume.chapters.removeAt(oldIndex);
+    volume.chapters.insert(newIndex.clamp(0, volume.chapters.length), item);
+    await _persist();
   }
 
   Future<void> moveChapter(Book book, String chapterId, int direction) async {
@@ -588,6 +638,167 @@ class AppState extends ChangeNotifier {
     if (d.inHours < 24) return '${d.inHours} 小时前';
     return '${d.inDays} 天前';
   }
+
+  // ---------------- 强制锁定（小黑屋） ----------------
+
+  int get todayWords => stats.wordsOn(DateTime.now());
+
+  bool get lockActive => writerLock.active;
+
+  int get lockDoneWords => writerLock.doneWords(todayWords);
+
+  bool get lockSatisfied => writerLock.active && writerLock.isSatisfied(todayWords);
+
+  double get lockProgress {
+    if (!writerLock.active) return 0;
+    return switch (writerLock.mode) {
+      LockMode.time => writerLock.timeRatio,
+      LockMode.mixed => math.min(writerLock.wordsRatio, writerLock.timeRatio),
+      _ => writerLock.wordsRatio,
+    };
+  }
+
+  Future<void> startLock(WriterLock lock) async {
+    lock
+      ..active = true
+      ..startedAt = DateTime.now()
+      ..baseWords = stats.wordsOn(DateTime.now())
+      ..activeSeconds = 0;
+    writerLock = lock;
+    await LockStore.save(lock);
+    _syncTicker();
+    notifyListeners();
+  }
+
+  /// 用密码提前解除。没设密码时必须完成目标（由界面拦住），
+  /// 传进来的 password 只用于校验，不会落进日志。
+  Future<bool> unlockWithPassword(String password) async {
+    if (!writerLock.active) return true;
+    if (writerLock.needsPassword && password.trim() != writerLock.password) return false;
+    await endLock();
+    return true;
+  }
+
+  Future<void> endLock() async {
+    writerLock.active = false;
+    await LockStore.save(writerLock);
+    _syncTicker();
+    notifyListeners();
+  }
+
+  /// 应用是否在前台。时间锁定只累计前台时间，
+  /// 否则「最小化一晚上」也能白嫖解锁。
+  void setForeground(bool value) {
+    if (_foreground == value) return;
+    _foreground = value;
+    if (writerLock.active) unawaited(LockStore.save(writerLock));
+  }
+
+  void _syncTicker() {
+    final need = writerLock.active || pomodoro.running;
+    if (need && _lockTicker == null) {
+      _lockTicker = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    } else if (!need) {
+      _lockTicker?.cancel();
+      _lockTicker = null;
+    }
+  }
+
+  void _tick() {
+    var changed = false;
+
+    if (writerLock.active) {
+      if (_foreground) {
+        writerLock.activeSeconds++;
+        changed = true;
+      }
+      if (writerLock.isSatisfied(todayWords)) {
+        // 目标达成立即解锁，和原版一致
+        writerLock.active = false;
+        unawaited(LockStore.save(writerLock));
+        _syncTicker();
+        lastUnlockAt = DateTime.now();
+        changed = true;
+      }
+    }
+
+    if (pomodoro.running) {
+      pomodoro.remainingSeconds--;
+      if (pomodoro.remainingSeconds <= 0) {
+        if (pomodoro.resting) {
+          pomodoro
+            ..resting = false
+            ..remainingSeconds = pomodoro.workMinutes * 60
+            ..baseWords = stats.wordsOn(DateTime.now());
+        } else {
+          pomodoro
+            ..resting = true
+            ..remainingSeconds = pomodoro.restMinutes * 60
+            ..rounds += 1;
+        }
+        unawaited(_savePomodoro());
+      }
+      changed = true;
+    }
+
+    if (changed) {
+      _lockSaveCounter++;
+      if (_lockSaveCounter % 15 == 0) {
+        unawaited(LockStore.save(writerLock));
+        if (pomodoro.running) unawaited(_savePomodoro());
+      }
+      notifyListeners();
+    }
+  }
+
+  /// 最近一次自动解锁时间，用于界面提示「目标完成」。
+  DateTime? lastUnlockAt;
+
+  // ---------------- 番茄钟 ----------------
+
+  Future<void> startPomodoro() async {
+    if (pomodoro.remainingSeconds <= 0) {
+      pomodoro.remainingSeconds = pomodoro.workMinutes * 60;
+    }
+    if (!pomodoro.running) pomodoro.baseWords = stats.wordsOn(DateTime.now());
+    pomodoro.running = true;
+    _syncTicker();
+    await _savePomodoro();
+    notifyListeners();
+  }
+
+  void pausePomodoro() {
+    pomodoro.running = false;
+    _syncTicker();
+    unawaited(_savePomodoro());
+    notifyListeners();
+  }
+
+  void resetPomodoro() {
+    pomodoro
+      ..running = false
+      ..resting = false
+      ..remainingSeconds = pomodoro.workMinutes * 60;
+    _syncTicker();
+    unawaited(_savePomodoro());
+    notifyListeners();
+  }
+
+  Future<void> configurePomodoro({int? work, int? rest}) async {
+    if (work != null && work > 0) pomodoro.workMinutes = work;
+    if (rest != null && rest > 0) pomodoro.restMinutes = rest;
+    if (!pomodoro.running && !pomodoro.resting) {
+      pomodoro.remainingSeconds = pomodoro.workMinutes * 60;
+    }
+    await _savePomodoro();
+    notifyListeners();
+  }
+
+  /// 本轮（当前番茄）写了多少字。
+  int get pomodoroWords => math.max(0, stats.wordsOn(DateTime.now()) - pomodoro.baseWords);
+
+  Future<void> _savePomodoro() =>
+      Store.writeText('pomodoro.json', const JsonEncoder.withIndent('  ').convert(pomodoro.toJson()));
 
   // ---------------- 内部 ----------------
 

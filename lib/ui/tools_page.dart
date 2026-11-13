@@ -5,9 +5,11 @@ import 'package:flutter/services.dart';
 
 import '../app.dart';
 import '../core/theme.dart';
+import '../core/names.dart';
 import '../core/wordcount.dart';
 import 'common.dart';
 import 'editor_page.dart';
+import 'materials_page.dart';
 import 'sensitive_page.dart';
 
 class ToolsPage extends StatelessWidget {
@@ -38,6 +40,12 @@ class ToolsPage extends StatelessWidget {
                     title: '灵感骰子',
                     subtitle: '冲突、场景、转折随机组合，专治「写不下去」',
                     onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const InspirationPage())),
+                  ),
+                  _ToolCard(
+                    icon: Icons.local_library_outlined,
+                    title: '写作素材',
+                    subtitle: '诗词、成语、好词好句、人物与景物描写',
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MaterialsPage())),
                   ),
                   _ToolCard(
                     icon: Icons.fact_check_outlined,
@@ -136,38 +144,7 @@ class _NameGenPageState extends State<NameGenPage> {
   String _gender = '男';
   List<String> _results = [];
 
-  static const _modes = ['人名', '地名', '门派', '法宝', '称号'];
-
-  static const _surnames = [
-    '赵', '钱', '孙', '李', '周', '吴', '郑', '王', '冯', '陈', '褚', '卫', '蒋', '沈', '韩', '杨',
-    '朱', '秦', '尤', '许', '何', '吕', '施', '张', '孔', '曹', '严', '华', '金', '魏', '陶', '姜',
-    '谢', '邹', '柏', '章', '云', '苏', '潘', '葛', '范', '彭', '鲁', '韦', '马', '苗', '方', '俞',
-    '任', '袁', '柳', '鲍', '史', '唐', '费', '岑', '薛', '雷', '贺', '倪', '汤', '罗', '安', '顾',
-  ];
-
-  static const _maleChars = [
-    '尘', '渊', '衍', '珩', '朔', '霄', '烬', '决', '岐', '骁', '琛', '屿', '亭', '舟', '川', '岳',
-    '峥', '岚', '松', '柏', '梧', '砚', '墨', '白', '玄', '苍', '冽', '寒', '昀', '昭', '曜', '临',
-    '野', '渡', '戈', '戟', '樾', '霈', '珩', '璋', '珣', '琅',
-  ];
-
-  static const _femaleChars = [
-    '婉', '清', '妤', '嫣', '颜', '棠', '苓', '沅', '汐', '洛', '湘', '澄', '眠', '然', '微', '语',
-    '谣', '笙', '箫', '琴', '玉', '瑾', '瑶', '琳', '玥', '璇', '绮', '绫', '莞', '茯', '苓', '菀',
-    '蕤', '霜', '露', '萤', '檀', '柔', '嫣', '初',
-  ];
-
-  static const _placePre = ['青', '云', '苍', '落', '玄', '白', '赤', '九', '幽', '寒', '太', '玉', '灵', '天', '星', '月', '雾', '霜', '雪', '龙', '虎', '凤'];
-  static const _placeSuf = ['山', '城', '谷', '渊', '州', '海', '林', '峰', '崖', '关', '渡', '原', '泽', '岛', '洞', '墟', '川'];
-
-  static const _sectPre = ['太虚', '玄天', '青云', '落霞', '万剑', '百花', '幽冥', '苍梧', '九霄', '归元', '寒山', '琉璃', '破军', '天枢'];
-  static const _sectSuf = ['宗', '门', '阁', '殿', '教', '观', '寺', '府', '书院', '山庄'];
-
-  static const _artifactPre = ['玄', '定', '破', '诛', '太', '混', '紫', '九', '赤', '镇'];
-  static const _artifactSuf = ['剑', '刀', '塔', '幡', '珠', '印', '钟', '镜', '琴', '笛', '鼎', '葫芦'];
-
-  static const _titlePre = ['碎星', '斩月', '无相', '追风', '听雨', '焚天', '沉渊', '问道', '扶摇', '踏雪'];
-  static const _titleSuf = ['剑仙', '真人', '尊者', '散人', '上人', '道人', '客', '君', '侯', '生'];
+  static const _modes = NameGen.modes;
 
   @override
   void initState() {
@@ -175,29 +152,8 @@ class _NameGenPageState extends State<NameGenPage> {
     _generate();
   }
 
-  String pick(List<String> list) => list[_rand.nextInt(list.length)];
-
   void _generate() {
-    final out = <String>[];
-    for (var i = 0; i < 10; i++) {
-      switch (_mode) {
-        case '人名':
-          final chars = _gender == '男' ? _maleChars : _femaleChars;
-          final two = _rand.nextBool();
-          out.add('${pick(_surnames)}${pick(chars)}${two ? pick(chars) : ''}');
-        case '地名':
-          out.add(_rand.nextBool()
-              ? '${pick(_placePre)}${pick(_placeSuf)}'
-              : '${pick(_placePre)}${pick(_placePre)}${pick(_placeSuf)}');
-        case '门派':
-          out.add('${pick(_sectPre)}${pick(_sectSuf)}');
-        case '法宝':
-          out.add('${pick(_artifactPre)}${pick(_artifactSuf)}');
-        case '称号':
-          out.add('${pick(_titlePre)}${pick(_titleSuf)}');
-      }
-    }
-    setState(() => _results = out.toSet().toList());
+    setState(() => _results = NameGen(_rand).generate(_mode, gender: _gender));
   }
 
   @override

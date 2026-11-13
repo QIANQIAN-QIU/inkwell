@@ -73,3 +73,27 @@ String hitContext(String text, SensitiveHit hit, {int radius = 12}) {
   final after = text.substring(hit.end, end).replaceAll('\n', ' ');
   return '…$before${hit.word}$after…';
 }
+
+/// 按用户选择的处理方式改写正文。
+///
+/// - mask：整词换成等长 ＊（平台按字数结算，不能越改越少）
+/// - split：保留首字，其余用 · 隔开，例如「霸气」→「霸·」
+/// - highlight：不改正文，只靠编辑器高亮
+String applySensitiveMode(String text, List<SensitiveHit> hits, String mode) {
+  if (hits.isEmpty || mode == 'highlight') return text;
+  final buffer = StringBuffer();
+  var cursor = 0;
+  for (final h in hits) {
+    if (h.start < cursor) continue;
+    buffer.write(text.substring(cursor, h.start));
+    if (mode == 'split') {
+      final word = text.substring(h.start, h.end);
+      buffer.write(word.isEmpty ? '' : '${word[0]}${'·' * (word.length - 1)}');
+    } else {
+      buffer.write('＊' * h.length);
+    }
+    cursor = h.end;
+  }
+  buffer.write(text.substring(cursor));
+  return buffer.toString();
+}

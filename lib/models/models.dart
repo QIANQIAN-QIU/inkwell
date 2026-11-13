@@ -77,8 +77,23 @@ class Volume {
 class Book {
   String id;
   String title;
+
+  /// 频道：男频 / 女频 / 出版
+  String channel;
+
+  /// 分类：玄幻、都市、悬疑……（原版叫「书籍分类」）
   String genre;
   String synopsis;
+
+  /// 标签，最多 5 个
+  List<String> tags;
+
+  /// 目标字数，0 表示没设
+  int targetWords;
+
+  /// 自定义封面图片路径，空则用生成的渐变封面
+  String coverPath;
+
   int coverSeed;
   DateTime createdAt;
   DateTime updatedAt;
@@ -87,13 +102,18 @@ class Book {
   Book({
     required this.id,
     required this.title,
+    this.channel = '男频',
     this.genre = '玄幻',
     this.synopsis = '',
+    List<String>? tags,
+    this.targetWords = 0,
+    this.coverPath = '',
     int? coverSeed,
     DateTime? createdAt,
     DateTime? updatedAt,
     List<Volume>? volumes,
-  })  : coverSeed = coverSeed ?? math.Random().nextInt(360),
+  })  : tags = tags ?? <String>[],
+        coverSeed = coverSeed ?? math.Random().nextInt(360),
         createdAt = createdAt ?? DateTime.now(),
         updatedAt = updatedAt ?? DateTime.now(),
         volumes = volumes ?? <Volume>[];
@@ -111,11 +131,18 @@ class Book {
     return best;
   }
 
+  /// 目标字数进度 0..1，未设目标时为 0。
+  double get targetProgress => targetWords <= 0 ? 0 : (words / targetWords).clamp(0.0, 1.0);
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'title': title,
+        'channel': channel,
         'genre': genre,
         'synopsis': synopsis,
+        'tags': tags,
+        'targetWords': targetWords,
+        'coverPath': coverPath,
         'coverSeed': coverSeed,
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': updatedAt.toIso8601String(),
@@ -125,8 +152,12 @@ class Book {
   factory Book.fromJson(Map<String, dynamic> j) => Book(
         id: j['id'] as String,
         title: (j['title'] ?? '未命名') as String,
+        channel: (j['channel'] ?? '男频') as String,
         genre: (j['genre'] ?? '玄幻') as String,
         synopsis: (j['synopsis'] ?? '') as String,
+        tags: ((j['tags'] as List?) ?? const []).map((e) => '$e').toList(),
+        targetWords: (j['targetWords'] as num?)?.toInt() ?? 0,
+        coverPath: (j['coverPath'] ?? '') as String,
         coverSeed: (j['coverSeed'] as num?)?.toInt() ?? 0,
         createdAt: DateTime.tryParse((j['createdAt'] ?? '') as String) ?? DateTime.now(),
         updatedAt: DateTime.tryParse((j['updatedAt'] ?? '') as String) ?? DateTime.now(),
@@ -148,6 +179,11 @@ class CharacterCard {
   String personality;
   String background;
   String relations;
+
+  /// 特长 / 本事
+  String specialty;
+  /// 标志：口头禅、习惯动作、随身物件
+  String mark;
   String notes;
 
   CharacterCard({
@@ -160,6 +196,8 @@ class CharacterCard {
     this.personality = '',
     this.background = '',
     this.relations = '',
+    this.specialty = '',
+    this.mark = '',
     this.notes = '',
   });
 
@@ -173,6 +211,8 @@ class CharacterCard {
         'personality': personality,
         'background': background,
         'relations': relations,
+        'specialty': specialty,
+        'mark': mark,
         'notes': notes,
       };
 
@@ -186,6 +226,8 @@ class CharacterCard {
         personality: (j['personality'] ?? '') as String,
         background: (j['background'] ?? '') as String,
         relations: (j['relations'] ?? '') as String,
+        specialty: (j['specialty'] ?? '') as String,
+        mark: (j['mark'] ?? '') as String,
         notes: (j['notes'] ?? '') as String,
       );
 }
@@ -212,19 +254,43 @@ class OutlineItem {
   String id;
   String title;
   String content;
+
+  /// book / plot / character —— 原版的三类大纲
+  String category;
+
+  /// 父节点 id，空表示顶层
+  String? parentId;
+
   /// 关联章节 id，可为空
   String? chapterId;
   bool done;
 
-  OutlineItem({required this.id, required this.title, this.content = '', this.chapterId, this.done = false});
+  OutlineItem({
+    required this.id,
+    required this.title,
+    this.content = '',
+    this.category = 'plot',
+    this.parentId,
+    this.chapterId,
+    this.done = false,
+  });
 
-  Map<String, dynamic> toJson() =>
-      {'id': id, 'title': title, 'content': content, 'chapterId': chapterId, 'done': done};
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'content': content,
+        'category': category,
+        'parentId': parentId,
+        'chapterId': chapterId,
+        'done': done,
+      };
 
   factory OutlineItem.fromJson(Map<String, dynamic> j) => OutlineItem(
         id: j['id'] as String,
         title: (j['title'] ?? '') as String,
         content: (j['content'] ?? '') as String,
+        category: (j['category'] ?? 'plot') as String,
+        parentId: j['parentId'] as String?,
         chapterId: j['chapterId'] as String?,
         done: j['done'] == true,
       );
@@ -234,6 +300,9 @@ class OutlineItem {
 /// 写作时从编辑器侧栏直接翻，不用退出正文。
 class InspirationNote {
   String id;
+
+  /// 名称，便于在列表里一眼认出这条灵感
+  String title;
   String text;
   List<String> tags;
   bool pinned;
@@ -242,6 +311,7 @@ class InspirationNote {
 
   InspirationNote({
     required this.id,
+    this.title = '',
     required this.text,
     List<String>? tags,
     this.pinned = false,
@@ -253,6 +323,7 @@ class InspirationNote {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'title': title,
         'text': text,
         'tags': tags,
         'pinned': pinned,
@@ -262,6 +333,7 @@ class InspirationNote {
 
   factory InspirationNote.fromJson(Map<String, dynamic> j) => InspirationNote(
         id: (j['id'] ?? '') as String,
+        title: (j['title'] ?? '') as String,
         text: (j['text'] ?? '') as String,
         tags: ((j['tags'] as List?) ?? const []).map((e) => '$e').toList(),
         pinned: j['pinned'] == true,
@@ -406,6 +478,33 @@ class EditorPrefs {
   String fontFamily;
   double contentWidth;
 
+  /// 段与段之间自动空一行
+  bool blankLineBetweenParagraphs;
+
+  /// 键入 “（ 《 时自动补另一半
+  bool autoPairPunctuation;
+
+  /// 中文与数字/英文之间自动加空格
+  bool spaceBetweenCnEn;
+
+  /// 段落聚焦：当前段之外整体变淡
+  bool paragraphFocus;
+
+  /// 编辑区背景网格线
+  bool gridLines;
+
+  /// 打字特效（光标处粒子）
+  bool typingEffect;
+
+  /// 正文里自动标记人物卡姓名
+  bool autoMarkCards;
+
+  /// 敏感词处理方式：highlight / mask / split
+  String sensitiveMode;
+
+  /// 自定义字体文件路径（空则用内置字体）
+  String customFontPath;
+
   EditorPrefs({
     this.theme = 'paper',
     this.fontSize = 18,
@@ -418,6 +517,15 @@ class EditorPrefs {
     this.countPunctuation = true,
     this.fontFamily = 'PuHuiTi',
     this.contentWidth = 760,
+    this.blankLineBetweenParagraphs = false,
+    this.autoPairPunctuation = false,
+    this.spaceBetweenCnEn = false,
+    this.paragraphFocus = false,
+    this.gridLines = false,
+    this.typingEffect = false,
+    this.autoMarkCards = true,
+    this.sensitiveMode = 'highlight',
+    this.customFontPath = '',
   });
 
   Map<String, dynamic> toJson() => {
@@ -432,6 +540,15 @@ class EditorPrefs {
         'countPunctuation': countPunctuation,
         'fontFamily': fontFamily,
         'contentWidth': contentWidth,
+        'blankLineBetweenParagraphs': blankLineBetweenParagraphs,
+        'autoPairPunctuation': autoPairPunctuation,
+        'spaceBetweenCnEn': spaceBetweenCnEn,
+        'paragraphFocus': paragraphFocus,
+        'gridLines': gridLines,
+        'typingEffect': typingEffect,
+        'autoMarkCards': autoMarkCards,
+        'sensitiveMode': sensitiveMode,
+        'customFontPath': customFontPath,
       };
 
   factory EditorPrefs.fromJson(Map<String, dynamic> j) => EditorPrefs(
@@ -446,6 +563,15 @@ class EditorPrefs {
         countPunctuation: j['countPunctuation'] != false,
         fontFamily: (j['fontFamily'] ?? 'PuHuiTi') as String,
         contentWidth: (j['contentWidth'] as num?)?.toDouble() ?? 760,
+        blankLineBetweenParagraphs: j['blankLineBetweenParagraphs'] == true,
+        autoPairPunctuation: j['autoPairPunctuation'] == true,
+        spaceBetweenCnEn: j['spaceBetweenCnEn'] == true,
+        paragraphFocus: j['paragraphFocus'] == true,
+        gridLines: j['gridLines'] == true,
+        typingEffect: j['typingEffect'] == true,
+        autoMarkCards: j['autoMarkCards'] != false,
+        sensitiveMode: (j['sensitiveMode'] ?? 'highlight') as String,
+        customFontPath: (j['customFontPath'] ?? '') as String,
       );
 }
 

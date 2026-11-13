@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
@@ -132,6 +134,7 @@ class BookCover extends StatelessWidget {
     this.width = 116,
     this.radius = 8,
     this.showSpine = true,
+    this.imagePath = '',
   });
 
   final String title;
@@ -139,6 +142,9 @@ class BookCover extends StatelessWidget {
   final double width;
   final double radius;
   final bool showSpine;
+
+  /// 自定义封面图片。空或文件不存在时回落到渐变封面。
+  final String imagePath;
 
   @override
   Widget build(BuildContext context) {
@@ -148,6 +154,22 @@ class BookCover extends StatelessWidget {
     final first = title.trim().isEmpty
         ? '书'
         : String.fromCharCode(title.trim().runes.first);
+
+    if (imagePath.trim().isNotEmpty) {
+      final file = File(imagePath.trim());
+      if (file.existsSync()) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(radius),
+          child: Image.file(
+            file,
+            width: width,
+            height: width * 1.38,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => SizedBox(width: width, height: width * 1.38),
+          ),
+        );
+      }
+    }
 
     return Container(
       width: width,
