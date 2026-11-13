@@ -415,3 +415,26 @@ class TagDot extends StatelessWidget {
     );
   }
 }
+
+/// 桌面上把内容收进一个最大宽度，避免一行字横扫 1920 像素。
+/// 移动端宽度本来就小，等于不生效。
+class PageWidth extends StatelessWidget {
+  const PageWidth({super.key, required this.child, this.maxWidth = 1120});
+
+  final Widget child;
+  final double maxWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        if (w <= maxWidth) return child;
+        return Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(width: maxWidth, child: child),
+        );
+      },
+    );
+  }
+}

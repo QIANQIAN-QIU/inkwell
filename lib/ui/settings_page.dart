@@ -44,7 +44,8 @@ class _SettingsPageState extends State<SettingsPage> {
     return Scaffold(
       backgroundColor: AppColors.paper,
       body: SafeArea(
-        child: ListView(
+        child: PageWidth(
+          child: ListView(
           padding: const EdgeInsets.only(bottom: 90),
           children: [
             const PageHeader(title: '设置', subtitle: '写作偏好与本机数据'),
@@ -151,6 +152,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ]),
           ],
+        ),
         ),
       ),
     );

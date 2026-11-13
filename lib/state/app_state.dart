@@ -8,6 +8,7 @@ import '../core/wordcount.dart';
 import '../data/repository.dart';
 import '../data/store.dart';
 import '../data/sync_service.dart';
+import '../data/sensitive.dart';
 import '../data/trash.dart';
 import '../models/models.dart';
 
@@ -22,6 +23,9 @@ class AppState extends ChangeNotifier {
   SyncHistory syncHistory = SyncHistory.empty();
   SyncProgress syncProgress = const SyncProgress(SyncStage.idle);
   bool loading = true;
+
+  /// 用户自己维护的敏感词表（不同平台标准不同，不内置词库）
+  List<String> sensitiveWords = [];
 
   /// 同步实现：真实 WebDAV。打包 / 还原由仓库注入，
   /// 这样同步层不知道「书稿存在哪」，测试里也能换成内存实现。
@@ -44,6 +48,11 @@ class AppState extends ChangeNotifier {
     syncHistory = SyncHistory.fromJson(
       await Store.readJson('sync_history.json') ?? const {},
     );
+    sensitiveWords = ((await Store.readJson('sensitive.json'))?['words'] as List?)
+            ?.map((e) => '$e')
+            .where((e) => e.trim().isNotEmpty)
+            .toList() ??
+        [];
     loading = false;
     notifyListeners();
   }
@@ -170,6 +179,20 @@ class AppState extends ChangeNotifier {
     await Store.deleteRelative(Store.chapterPath(book.id, chapter.id));
     await Repository.clearDraft(book.id, chapter.id);
   }
+
+  // ---------------- 敏感词 ----------------
+
+  Future<void> saveSensitiveWords(List<String> words) async {
+    sensitiveWords = words
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    await Store.writeJson('sensitive.json', {'words': sensitiveWords});
+    notifyListeners();
+  }
+
+  List<SensitiveHit> scanSensitive(String text) => findHits(text, sensitiveWords);
 
   // ---------------- 回收站 ----------------
 

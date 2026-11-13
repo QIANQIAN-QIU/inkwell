@@ -23,7 +23,8 @@ class StatsPage extends StatelessWidget {
     return Scaffold(
       backgroundColor: AppColors.paper,
       body: SafeArea(
-        child: ListView(
+        child: PageWidth(
+          child: ListView(
           padding: const EdgeInsets.only(bottom: 90),
           children: [
             const PageHeader(title: '统计', subtitle: '写得怎么样，数字最诚实'),
@@ -67,6 +68,7 @@ class StatsPage extends StatelessWidget {
               ),
             ),
           ],
+        ),
         ),
       ),
     );

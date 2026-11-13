@@ -8,6 +8,7 @@ import '../core/theme.dart';
 import '../core/wordcount.dart';
 import 'common.dart';
 import 'editor_page.dart';
+import 'sensitive_page.dart';
 
 class ToolsPage extends StatelessWidget {
   const ToolsPage({super.key});
@@ -17,7 +18,8 @@ class ToolsPage extends StatelessWidget {
     return Scaffold(
       backgroundColor: AppColors.paper,
       body: SafeArea(
-        child: ListView(
+        child: PageWidth(
+          child: ListView(
           padding: const EdgeInsets.only(bottom: 90),
           children: [
             const PageHeader(title: '工具', subtitle: '卡住的时候，用点别的办法'),
@@ -44,6 +46,12 @@ class ToolsPage extends StatelessWidget {
                     onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CheckupPage())),
                   ),
                   _ToolCard(
+                    icon: Icons.gpp_maybe_outlined,
+                    title: '敏感词',
+                    subtitle: '自己维护词表，全书扫描 + 编辑器内高亮',
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SensitivePage())),
+                  ),
+                  _ToolCard(
                     icon: Icons.calculate_outlined,
                     title: '字数换算',
                     subtitle: '字数 / 阅读时长 / 稿费估算',
@@ -53,6 +61,7 @@ class ToolsPage extends StatelessWidget {
               ),
             ),
           ],
+        ),
         ),
       ),
     );

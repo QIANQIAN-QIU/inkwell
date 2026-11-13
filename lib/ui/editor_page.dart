@@ -7,6 +7,7 @@ import '../app.dart';
 import '../core/theme.dart';
 import '../core/wordcount.dart';
 import '../data/repository.dart';
+import '../data/sensitive.dart';
 import '../data/store.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
@@ -37,7 +38,7 @@ class EditorPage extends StatefulWidget {
 }
 
 class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
-  final _controller = TextEditingController();
+  final _controller = _SensitiveController();
   final _focus = FocusNode();
   final _scroll = ScrollController();
   final _undo = UndoHistoryController();
@@ -93,6 +94,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
     // 资料随编辑器一起加载，写作中途查设定不再等 IO
     _extras = await state.extras(widget.bookId);
+    _controller.words = state.sensitiveWords;
 
     final body = await state.loadBody(widget.bookId, widget.chapterId);
     if (!mounted) return;
@@ -461,6 +463,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               const PopupMenuItem(value: 'done', child: Text('标记完成 / 取消')),
               const PopupMenuItem(value: 'export', child: Text('导出本章')),
               const PopupMenuItem(value: 'history', child: Text('历史版本')),
+              const PopupMenuItem(value: 'sensitive', child: Text('敏感词检查')),
               const PopupMenuItem(value: 'focus', child: Text('专注模式')),
             ],
           ),
@@ -1285,6 +1288,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         await _exportChapter();
       case 'history':
         await _openHistory();
+      case 'sensitive':
+        await _openSensitive();
       case 'focus':
         setState(() => _immersive = true);
     }
@@ -1429,6 +1434,212 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     return '${t.month} 月 ${t.day} 日 $clock';
   }
 
+  // ---------------- 敏感词 ----------------
+
+  Future<void> _openSensitive() async {
+    final state = _state;
+    if (state == null) return;
+    if (state.sensitiveWords.isEmpty) {
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('还没有词表'),
+          content: const Text(
+            '敏感词表由你自己维护：各平台尺度不同，内置一份「通用词库」只会误伤。'
+            '先在「工具 → 敏感词」里加几个词，再回来检查。',
+            style: TextStyle(fontSize: 12.5, height: 1.7),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('知道了')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('现在添加')),
+          ],
+        ),
+      );
+      if (go == true) await _manageWords();
+      return;
+    }
+
+    var hits = findHits(_controller.text, state.sensitiveWords);
+    if (hits.isEmpty) {
+      toast(context, '这一章没有命中词表里的词');
+      return;
+    }
+    final words = state.sensitiveWords;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.paper,
+      builder: (ctx) => SafeArea(
+        child: SizedBox(
+          height: 420,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 10, 6),
+                child: Row(
+                  children: [
+                    const Icon(Icons.gpp_maybe_outlined, size: 18, color: AppColors.danger),
+                    const SizedBox(width: 6),
+                    Text('命中 ${hits.length} 处',
+                        style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                    const SizedBox(width: 8),
+                    Text('词表 ${words.length} 个', style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
+                    const Spacer(),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await _manageWords();
+                        },
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.accent,
+                          side: const BorderSide(color: AppColors.line),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text('管理词表', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () async {
+                          final masked = maskHits(_controller.text, hits);
+                          _controller.text = masked;
+                          _controller.selection =
+                              TextSelection.collapsed(offset: masked.length);
+                          await _flush(force: true);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) toast(context, '已屏蔽 ${hits.length} 处');
+                        },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.danger,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text('全部替换为＊', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Divider(height: 1),
+              Expanded(
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+                  itemCount: hits.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 6),
+                  itemBuilder: (_, i) {
+                    final h = hits[i];
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        _controller.selection = TextSelection(baseOffset: h.start, extentOffset: h.end);
+                        _scrollToOffset(h.start);
+                        _focus.requestFocus();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppColors.surface,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppColors.line, width: 0.6),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: AppColors.danger.withValues(alpha: 0.1),
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                              child: Text(h.word,
+                                  style: const TextStyle(fontSize: 10.5, color: AppColors.danger)),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                hitContext(_controller.text, h),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11, color: AppColors.inkSoft),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _manageWords() async {
+    final state = _state;
+    if (state == null) return;
+    final ctrl = TextEditingController(text: state.sensitiveWords.join('\n'));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('敏感词表'),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '一行一个词，也可以用顿号、逗号分隔。只存本机，不会上传。',
+                style: TextStyle(fontSize: 11.5, color: AppColors.inkSoft, height: 1.6),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: ctrl,
+                minLines: 6,
+                maxLines: 10,
+                decoration: const InputDecoration(
+                  hintText: '例如：\n违禁词A\n违禁词B',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                style: const TextStyle(fontSize: 12.5, height: 1.6),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final words = ctrl.text
+        .split(RegExp(r'[\n,，、;；]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    await state.saveSensitiveWords(words);
+    if (!mounted) return;
+    setState(() => _controller.words = state.sensitiveWords);
+    toast(context, '词表已更新（${state.sensitiveWords.length} 个）');
+  }
+
   Future<void> _jumpChapter(int direction) async {
     final book = _book;
     final state = _state;
@@ -1499,5 +1710,46 @@ class _IndentFormatter extends TextInputFormatter {
       text: text,
       selection: TextSelection.collapsed(offset: offset + 2),
     );
+  }
+}
+
+/// 带敏感词高亮的输入控制器。
+///
+/// 只在「非输入法组字」时重建 span：组字过程中替换文本样式
+/// 会让候选框位置抖动，这也是 Flutter 官方对 buildTextSpan 的建议。
+class _SensitiveController extends TextEditingController {
+  List<String> words = const [];
+  Color highlight = const Color(0x2EE06A5E);
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final text = this.text;
+    final composing = value.composing;
+    if (words.isEmpty || text.isEmpty || (composing.isValid && !composing.isCollapsed)) {
+      return super.buildTextSpan(context: context, style: style, withComposing: withComposing);
+    }
+    final hits = findHits(text, words);
+    if (hits.isEmpty) return TextSpan(text: text, style: style);
+
+    final children = <TextSpan>[];
+    var cursor = 0;
+    for (final h in hits) {
+      if (h.start > cursor) {
+        children.add(TextSpan(text: text.substring(cursor, h.start)));
+      }
+      children.add(TextSpan(
+        text: text.substring(h.start, h.end),
+        style: TextStyle(backgroundColor: highlight),
+      ));
+      cursor = h.end;
+    }
+    if (cursor < text.length) {
+      children.add(TextSpan(text: text.substring(cursor)));
+    }
+    return TextSpan(style: style, children: children);
   }
 }

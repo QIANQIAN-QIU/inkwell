@@ -45,7 +45,8 @@ class _ShelfPageState extends State<ShelfPage> {
         label: const Text('新建作品', style: TextStyle(fontSize: 13.5)),
       ),
       body: SafeArea(
-        child: CustomScrollView(
+        child: PageWidth(
+          child: CustomScrollView(
           slivers: [
             SliverToBoxAdapter(child: _header(context, state)),
             if (books.isNotEmpty)
@@ -159,6 +160,7 @@ class _ShelfPageState extends State<ShelfPage> {
               ),
             ],
           ],
+        ),
         ),
       ),
     );

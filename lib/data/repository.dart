@@ -87,9 +87,18 @@ class Repository {
 
   static Future<SyncConfig> loadSync() async {
     final j = await Store.readJson(_syncFile);
-    if (j == null) return SyncConfig(deviceId: _newId());
+    if (j == null) {
+      final fresh = SyncConfig(deviceId: _newId());
+      await saveSync(fresh);
+      return fresh;
+    }
     final c = SyncConfig.fromJson(j);
-    if (c.deviceId.isEmpty) c.deviceId = _newId();
+    if (c.deviceId.isEmpty) {
+      // 设备标识一旦生成就要落盘，否则每次启动都换一个，
+      // 远端快照的「是谁传的」就永远对不上。
+      c.deviceId = _newId();
+      await saveSync(c);
+    }
     return c;
   }
 

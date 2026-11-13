@@ -11,7 +11,7 @@ import 'package:inkwell/models/models.dart';
 ///
 /// 用真实 HTTP 跑测试，而不是 mock 掉 WebDavClient —— 否则
 /// 「认证头拼错」「URL 多了个斜杠」这类问题永远测不出来。
-class _MiniDav {
+class MiniDav {
   late HttpServer _server;
   final Map<String, List<int>> files = {};
   final Map<String, DateTime> modified = {};
@@ -103,10 +103,10 @@ class _MiniDav {
 }
 
 void main() {
-  late _MiniDav dav;
+  late MiniDav dav;
 
   setUp(() async {
-    dav = _MiniDav();
+    dav = MiniDav();
     await dav.start();
   });
 
