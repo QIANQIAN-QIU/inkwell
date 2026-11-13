@@ -62,7 +62,7 @@ class ToolsPage extends StatelessWidget {
                   _ToolCard(
                     icon: Icons.calculate_outlined,
                     title: '字数换算',
-                    subtitle: '字数 / 阅读时长 / 稿费估算',
+                    subtitle: '字数 / 阅读时长 / 日更天数',
                     onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const WordMathPage())),
                   ),
                 ],
@@ -611,12 +611,11 @@ class _WordMathPageState extends State<WordMathPage> {
               : '$minutes 分钟'),
           _row('按日更 3000 字', '${(_words / 3000).toStringAsFixed(1)} 天'),
           _row('按日更 6000 字', '${(_words / 6000).toStringAsFixed(1)} 天'),
-          _row('千字 50 元稿费', '¥ ${(_words / 1000 * 50).toStringAsFixed(0)}'),
-          _row('千字 100 元稿费', '¥ ${(_words / 1000 * 100).toStringAsFixed(0)}'),
+          _row('按日更 10000 字', '${(_words / 10000).toStringAsFixed(1)} 天'),
           _row('折合出版页（约 800 字/页）', '${(_words / 800).toStringAsFixed(0)} 页'),
           const SizedBox(height: 20),
           const Text(
-            '注：阅读速度与稿费单价都是估算，实际以平台规则为准。',
+            '注：阅读速度与日更字数都是估算，实际以平台规则为准。',
             style: TextStyle(fontSize: 11.5, color: AppColors.inkSoft, height: 1.6),
           ),
         ],

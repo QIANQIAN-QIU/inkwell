@@ -508,9 +508,6 @@ class EditorPrefs {
   /// 对齐：left / center / right
   String textAlign;
 
-  /// 稿费单价（元/千字）
-  double royaltyPerK;
-
   /// 编辑区背景图路径（空则用底色）
   String editorBgPath;
 
@@ -539,7 +536,6 @@ class EditorPrefs {
     this.sensitiveMode = 'highlight',
     this.customFontPath = '',
     this.textAlign = 'left',
-    this.royaltyPerK = 0,
     this.editorBgPath = '',
     List<String>? quickNames,
   }) : quickNames = quickNames ?? ['江云'];
@@ -566,7 +562,6 @@ class EditorPrefs {
         'sensitiveMode': sensitiveMode,
         'customFontPath': customFontPath,
         'textAlign': textAlign,
-        'royaltyPerK': royaltyPerK,
         'editorBgPath': editorBgPath,
         'quickNames': quickNames,
       };
@@ -593,7 +588,6 @@ class EditorPrefs {
         sensitiveMode: (j['sensitiveMode'] ?? 'highlight') as String,
         customFontPath: (j['customFontPath'] ?? '') as String,
         textAlign: (j['textAlign'] ?? 'left') as String,
-        royaltyPerK: (j['royaltyPerK'] as num?)?.toDouble() ?? 0,
         editorBgPath: (j['editorBgPath'] ?? '') as String,
         quickNames: ((j['quickNames'] as List?) ?? const ['江云']).map((e) => '$e').toList(),
       );

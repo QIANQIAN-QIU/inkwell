@@ -574,7 +574,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               const PopupMenuItem(value: 'divider', child: Text('插入分割线')),
               const PopupMenuItem(value: 'layout', child: Text('排版设置')),
               const PopupMenuItem(value: 'names', child: Text('随机取名')),
-              const PopupMenuItem(value: 'royalty', child: Text('稿费预测')),
               const PopupMenuItem(value: 'done', child: Text('标记完成 / 取消')),
               const PopupMenuItem(value: 'export', child: Text('导出本章')),
               const PopupMenuItem(value: 'history', child: Text('历史版本')),
@@ -949,35 +948,10 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Text('本次专注 ${formatDuration(_sessionSeconds)}',
-                style: TextStyle(fontSize: 11, color: _palette.faint)),
-          ],
-        ),
-        Row(
-          children: [
-            Text('稿费设置', style: TextStyle(fontSize: 12.5, color: _palette.text)),
-            const Spacer(),
-            SizedBox(
-              width: 120,
-              child: TextFormField(
-                initialValue: _prefs.royaltyPerK == 0
-                    ? ''
-                    : _prefs.royaltyPerK.toStringAsFixed(2),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                  hintText: '0.00',
-                  suffixText: '元/千字',
-                  isDense: true,
-                ),
-                style: TextStyle(fontSize: 12, color: _palette.text),
-                onChanged: (v) => _updatePrefs((p) {
-                  p.royaltyPerK = double.tryParse(v.trim()) ?? 0;
-                }),
-              ),
-            ),
-          ],
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text('本次专注 ${formatDuration(_sessionSeconds)}',
+              style: TextStyle(fontSize: 11, color: _palette.faint)),
         ),
         SwitchListTile.adaptive(
           dense: true,
@@ -1848,8 +1822,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         await _openLayoutSettings();
       case 'names':
         await _quickNames();
-      case 'royalty':
-        await _showRoyalty();
       case 'reformat':
         _reformat();
       case 'done':
@@ -1954,83 +1926,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       selection: TextSelection.collapsed(offset: at + insert.length),
     );
     _focus.requestFocus();
-  }
-
-  Future<void> _showRoyalty() async {
-    final state = _state;
-    if (state == null) return;
-    final book = _book;
-    final ctrl = TextEditingController(text: '50');
-    final price = await showDialog<double>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('稿费预测'),
-        content: SizedBox(
-          width: 360,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('本章 $_words 字 · 全书 ${book?.words ?? 0} 字',
-                  style: const TextStyle(fontSize: 12.5, height: 1.7)),
-              const SizedBox(height: 10),
-              TextField(
-                controller: ctrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: '千字单价（元）', isDense: true),
-                style: const TextStyle(fontSize: 12.5),
-              ),
-              const SizedBox(height: 8),
-              const Text('按签约保底/买断单价估算，不含平台分成与税。',
-                  style: TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, double.tryParse(ctrl.text.trim()) ?? 50),
-            child: const Text('算一下'),
-          ),
-        ],
-      ),
-    );
-    if (price == null || !mounted) return;
-    final chapterFee = _words / 1000 * price;
-    final bookFee = (book?.words ?? 0) / 1000 * price;
-    final days = _words <= 0 ? 0 : (book?.targetWords ?? 0) / (_words == 0 ? 1 : _words);
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('稿费预测'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _feeRow('本章', '¥ ${chapterFee.toStringAsFixed(1)}'),
-            _feeRow('全书', '¥ ${bookFee.toStringAsFixed(0)}'),
-            if (days > 0) _feeRow('按本章日更写满目标', '约 ${days.toStringAsFixed(0)} 天'),
-            const SizedBox(height: 8),
-            const Text('仅供参考，实际以合同为准。',
-                style: TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
-          ],
-        ),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('好'))],
-      ),
-    );
-  }
-
-  Widget _feeRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        children: [
-          Text(label, style: const TextStyle(fontSize: 12.5, color: AppColors.inkSoft)),
-          const Spacer(),
-          Text(value, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-        ],
-      ),
-    );
   }
 
   Future<void> _quickNames() async {
