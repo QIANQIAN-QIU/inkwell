@@ -585,9 +585,9 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  _tb(Icons.person_add_alt, '快捷名称', _openQuickNames),
                   if (MediaQuery.sizeOf(context).width >= 430)
-                    _tb(Icons.format_list_bulleted, '插入列表项', () => _insertRaw('\n　　· ')),
+                    _tb(Icons.person_add_alt, '快捷名称', _openQuickNames),
+                  _tb(Icons.format_list_bulleted, '一键排版', _reformat),
                   _sep(),
                   _punct('，'),
                   _punct('。'),
