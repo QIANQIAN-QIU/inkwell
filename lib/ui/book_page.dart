@@ -308,11 +308,9 @@ class _BookHeader extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    TagDot(label: book.channel),
-                    const SizedBox(width: 4),
-                    TagDot(label: book.genre),
+                    TagDot(label: '${book.volumes.length} 卷'),
                     const SizedBox(width: 6),
-                    Text('${book.volumes.length} 卷 · ${book.chapterCount} 章',
+                    Text('${book.chapterCount} 章 · ${shortNumber(book.words)} 字',
                         style: const TextStyle(fontSize: 11.5, color: AppColors.inkSoft)),
                   ],
                 ),

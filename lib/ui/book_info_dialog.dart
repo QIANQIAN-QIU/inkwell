@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../core/theme.dart';
 import '../models/models.dart';
+import '../core/files.dart';
 import 'common.dart';
 
 class BookInfoResult {
@@ -39,8 +42,6 @@ Future<BookInfoResult?> showBookInfoDialog(BuildContext context, {Book? book}) {
   final target = TextEditingController(
       text: (book?.targetWords ?? 0) > 0 ? '${book!.targetWords}' : '');
   final cover = TextEditingController(text: book?.coverPath ?? '');
-  var channel = book?.channel ?? '男频';
-  var genre = book?.genre ?? '玄幻';
 
   return showDialog<BookInfoResult>(
     context: context,
@@ -61,40 +62,6 @@ Future<BookInfoResult?> showBookInfoDialog(BuildContext context, {Book? book}) {
                   style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    const Text('频道', style: TextStyle(fontSize: 12, color: AppColors.inkSoft)),
-                    const SizedBox(width: 8),
-                    ...bookChannels.map((c) => Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ChoiceChip(
-                            label: Text(c, style: const TextStyle(fontSize: 11.5)),
-                            selected: channel == c,
-                            showCheckmark: false,
-                            selectedColor: AppColors.accent,
-                            labelStyle: TextStyle(
-                                color: channel == c ? Colors.white : AppColors.inkSoft),
-                            onSelected: (_) => setState(() => channel = c),
-                          ),
-                        )),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: bookGenres
-                      .map((g) => ChoiceChip(
-                            label: Text(g, style: const TextStyle(fontSize: 11.5)),
-                            selected: genre == g,
-                            showCheckmark: false,
-                            selectedColor: AppColors.accent,
-                            labelStyle: TextStyle(
-                                color: genre == g ? Colors.white : AppColors.inkSoft),
-                            onSelected: (_) => setState(() => genre = g),
-                          ))
-                      .toList(),
-                ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: tags,
@@ -119,17 +86,43 @@ Future<BookInfoResult?> showBookInfoDialog(BuildContext context, {Book? book}) {
                         style: const TextStyle(fontSize: 12.5),
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: cover,
-                        decoration: const InputDecoration(
-                          labelText: '封面图片路径（可空）',
-                          isDense: true,
-                        ),
-                        style: const TextStyle(fontSize: 12.5),
-                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: Builder(builder: (_) {
+                        final p = cover.text.trim();
+                        if (p.isNotEmpty && File(p).existsSync()) {
+                          return Image.file(File(p),
+                              width: 40, height: 54, fit: BoxFit.cover);
+                        }
+                        return Container(
+                          width: 40,
+                          height: 54,
+                          color: AppColors.accentSoft,
+                          child: const Icon(Icons.image_outlined,
+                              size: 18, color: AppColors.accent),
+                        );
+                      }),
                     ),
+                    const SizedBox(width: 10),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final path = await FilePick.pickImage(subdir: 'covers');
+                        if (path == null) return;
+                        setState(() => cover.text = path);
+                      },
+                      icon: const Icon(Icons.photo_library_outlined, size: 16),
+                      label: const Text('选择封面', style: TextStyle(fontSize: 12)),
+                    ),
+                    if (cover.text.trim().isNotEmpty)
+                      TextButton(
+                        onPressed: () => setState(() => cover.clear()),
+                        child: const Text('移除', style: TextStyle(fontSize: 12)),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 10),
@@ -163,8 +156,8 @@ Future<BookInfoResult?> showBookInfoDialog(BuildContext context, {Book? book}) {
                 ctx,
                 BookInfoResult(
                   title: t,
-                  channel: channel,
-                  genre: genre,
+                  channel: book?.channel ?? '男频',
+                  genre: book?.genre ?? '玄幻',
                   synopsis: synopsis.text.trim(),
                   tags: tagList,
                   targetWords: int.tryParse(target.text.trim()) ?? 0,

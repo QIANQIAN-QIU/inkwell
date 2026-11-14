@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app.dart';
+import '../core/files.dart';
 import '../core/theme.dart';
 import 'book_page.dart';
 import 'generators.dart';
@@ -601,7 +601,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                     _letterBtn('A', 0),
                     _letterBtn('字', 1),
                     _letterBtn('版', 2),
-                    _tb(Icons.more_horiz, '更多（阅读 / 背景 / 长图）', () => _togglePanel(3)),
+                    _tb(Icons.more_horiz, '更多（阅读 / 背景 / 分割线）', () => _togglePanel(3)),
                     _sep(),
                     _tb(Icons.undo, '撤销', () {
                       _undo.undo();
@@ -687,7 +687,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   Widget _panelBody() {
     return Container(
       width: double.infinity,
-      constraints: const BoxConstraints(maxHeight: 230),
+      constraints: const BoxConstraints(maxHeight: 330),
       decoration: BoxDecoration(
         color: _palette.uiBar,
         border: Border(bottom: BorderSide(color: _palette.divider, width: 0.7)),
@@ -824,45 +824,141 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   }
 
   Widget _fontPanel() {
-    final options = <(String, String)>[
-      ('PuHuiTi', '默认字体'),
-      ('', '系统字体'),
-      ('宋体', '宋体'),
-      ('黑体', '黑体'),
-      ('楷体', '楷体'),
-      ('Microsoft YaHei', '雅黑'),
-      ('FangSong', '仿宋'),
-    ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: options
-          .map((e) => InkWell(
-                onTap: () => _updatePrefs((p) => p.fontFamily = e.$1),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
-                  child: Row(
-                    children: [
-                      Text(e.$2,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            color: _palette.text,
-                            fontFamily: e.$1.isEmpty ? null : e.$1,
-                          )),
-                      const Spacer(),
-                      if (_prefs.fontFamily == e.$1)
-                        Icon(Icons.check, size: 17, color: _palette.caret),
-                    ],
-                  ),
-                ),
-              ))
-          .toList(),
-    );
-  }
-
-  Widget _layoutPanel() {
+    final imported = _prefs.importedFonts;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        InkWell(
+          onTap: () => _updatePrefs((p) => p.fontFamily = 'PuHuiTi'),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+            child: Row(
+              children: [
+                const Text('阿里普惠体（内置）',
+                    style: TextStyle(fontSize: 14, fontFamily: 'PuHuiTi', color: AppColors.ink)),
+                const Spacer(),
+                if (_prefs.fontFamily == 'PuHuiTi' || _prefs.fontFamily.isEmpty)
+                  Icon(Icons.check, size: 17, color: _palette.caret),
+              ],
+            ),
+          ),
+        ),
+        for (final f in imported)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    onTap: () => _updatePrefs((p) => p.fontFamily = f['family'] ?? 'PuHuiTi'),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+                      child: Text('${f['name']}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontFamily: f['family'],
+                            color: _palette.text,
+                          )),
+                    ),
+                  ),
+                ),
+                if (_prefs.fontFamily == f['family'])
+                  Icon(Icons.check, size: 17, color: _palette.caret),
+                IconButton(
+                  icon: Icon(Icons.close, size: 15, color: _palette.faint),
+                  tooltip: '移除这个字体',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () async {
+                    await _state?.removeImportedFont(f['family'] ?? '');
+                    if (mounted) setState(() => _prefs = _state!.prefs);
+                  },
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 4),
+        OutlinedButton.icon(
+          onPressed: _importFont,
+          style: OutlinedButton.styleFrom(
+            foregroundColor: _palette.caret,
+            side: BorderSide(color: _palette.divider, width: 0.8),
+            visualDensity: VisualDensity.compact,
+          ),
+          icon: const Icon(Icons.add, size: 16),
+          label: const Text('导入字体文件（.ttf / .otf）', style: TextStyle(fontSize: 12)),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _importFont() async {
+    final name = await _state?.importFontFromPicker();
+    if (!mounted) return;
+    if (name == null) {
+      toast(context, '没有导入字体');
+      return;
+    }
+    setState(() => _prefs = _state!.prefs);
+    toast(context, '已导入：$name');
+  }
+
+  Widget _layoutPanel() {
+    Widget modeCard(String id, String title, String hint) {
+      final on = _prefs.sensitiveMode == id;
+      return Expanded(
+        child: Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => _updatePrefs((p) => p.sensitiveMode = id),
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              decoration: BoxDecoration(
+                color: on ? _palette.caret : _palette.bg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: on ? _palette.caret : _palette.divider,
+                  width: 0.8,
+                ),
+              ),
+              child: Column(
+                children: [
+                  Text(title,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: on ? Colors.white : _palette.text,
+                      )),
+                  const SizedBox(height: 2),
+                  Text(hint,
+                      style: TextStyle(
+                        fontSize: 9,
+                        color: on ? Colors.white70 : _palette.faint,
+                      )),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('敏感词处理', style: TextStyle(fontSize: 12, color: _palette.faint)),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            modeCard('highlight', '只高亮', '不改正文'),
+            modeCard('mask', '替换为＊', '等长替换'),
+            modeCard('split', '加分隔线', '首字 + ·'),
+          ],
+        ),
+        const SizedBox(height: 8),
+        const Divider(height: 1),
         Row(
           children: [
             _alignBtn(Icons.format_align_left, 'left'),
@@ -879,6 +975,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         SwitchListTile.adaptive(
           dense: true,
           contentPadding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
           title: Text('首行缩进', style: TextStyle(fontSize: 13, color: _palette.text)),
           value: _prefs.autoIndent,
           activeThumbColor: _palette.caret,
@@ -887,20 +984,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         SwitchListTile.adaptive(
           dense: true,
           contentPadding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
           title: Text('段与段之间增加一个空行', style: TextStyle(fontSize: 13, color: _palette.text)),
           value: _prefs.blankLineBetweenParagraphs,
           activeThumbColor: _palette.caret,
           onChanged: (v) => _updatePrefs((p) => p.blankLineBetweenParagraphs = v),
-        ),
-        const SizedBox(height: 2),
-        TextButton(
-          onPressed: _reformat,
-          style: TextButton.styleFrom(
-            foregroundColor: _palette.caret,
-            padding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
-          ),
-          child: const Text('一键排版', style: TextStyle(fontSize: 12.5)),
         ),
       ],
     );
@@ -916,11 +1004,10 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           children: [
             _actionChip('阅读模式', () => setState(() => _reading = true)),
             _actionChip('码字背景', _pickEditorBg),
-            _actionChip('长图分享', _saveLongImage),
             _actionChip('插入分割线', _insertDivider),
+            _actionChip('分割线样式', _openDividerStyle),
             _actionChip('底色', _pickTheme),
             _actionChip('行距', _pickLineHeight),
-            _actionChip('字体', _pickFont),
             _actionChip('插入菜单', _insertMenu),
           ],
         ),
@@ -938,15 +1025,10 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   }
 
   Future<void> _pickEditorBg() async {
-    final path = await promptText(
-      context,
-      title: '码字背景图路径',
-      hint: r'D:/图片/bg.jpg（留空恢复底色）',
-      initial: _prefs.editorBgPath,
-    );
+    final path = await FilePick.pickImage(subdir: 'backgrounds');
     if (path == null || !mounted) return;
-    await _updatePrefs((p) => p.editorBgPath = path.trim());
-    if (mounted) toast(context, path.trim().isEmpty ? '已恢复底色' : '背景已设置');
+    await _updatePrefs((p) => p.editorBgPath = path);
+    if (mounted) toast(context, '背景已设置');
   }
 
   Future<void> _updatePrefs(void Function(EditorPrefs p) change) async {
@@ -1705,39 +1787,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     );
   }
 
-  void _pickFont() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: _palette.uiBar,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final f in EditorFonts.options)
-              ListTile(
-                title: Text(
-                  f.value,
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: _palette.text,
-                    fontFamily: f.key.isEmpty ? null : f.key,
-                  ),
-                ),
-                trailing: _prefs.fontFamily == f.key
-                    ? Icon(Icons.check, size: 18, color: _palette.caret)
-                    : null,
-                onTap: () {
-                  setState(() => _prefs.fontFamily = f.key);
-                  _state?.updatePrefs((p) => p.fontFamily = f.key);
-                  Navigator.pop(ctx);
-                },
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
   void _insertMenu() {
     showModalBottomSheet(
       context: context,
@@ -1746,8 +1795,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _insertTile(ctx, '分隔符　◆　◆　◆', '\n◇◇◇\n'),
-            _insertTile(ctx, '星号分隔　* * *', '\n* * *\n'),
+            _insertTile(ctx, '自定义分割线', '\n　　${_prefs.dividerStyle}\n'),
             _insertTile(ctx, '时间戳', '\n${DateTime.now().toString().substring(0, 16)}\n'),
             _insertTile(ctx, '省略号', '……'),
             _insertTile(ctx, '破折号', '——'),
@@ -1791,12 +1839,72 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   // ---------------- 编辑辅助 ----------------
 
+  Future<void> _openDividerStyle() async {
+    final ctrl = TextEditingController(text: _prefs.dividerStyle);
+    const presets = ['＊　＊　＊', '——————', '◆　◆　◆', '⋯⋯⋯', '—— ✦ ——'];
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('分割线样式'),
+          content: SizedBox(
+            width: 380,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('插入正文时使用，可自己填任意字符。',
+                    style: TextStyle(fontSize: 11.5, color: AppColors.inkSoft)),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: presets
+                      .map((e) => ActionChip(
+                            label: Text(e, style: const TextStyle(fontSize: 12)),
+                            onPressed: () => setLocal(() => ctrl.text = e),
+                          ))
+                      .toList(),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: ctrl,
+                  decoration: const InputDecoration(
+                    labelText: '自定义样式',
+                    hintText: '例如：＊　＊　＊',
+                    isDense: true,
+                  ),
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, ''),
+              child: const Text('恢复默认'),
+            ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    await _updatePrefs((p) => p.dividerStyle = picked.isEmpty ? '＊　＊　＊' : picked);
+    if (mounted) toast(context, '分割线已更新');
+  }
+
   void _insertDivider() {
     final sel = _controller.selection;
     final at = sel.isValid ? sel.start : _controller.text.length;
     final raw = _controller.text;
     final prefix = at > 0 && !raw.substring(0, at).endsWith('\n') ? '\n' : '';
-    final insert = '$prefix　　　　＊　　＊　　＊\n';
+    final style = _prefs.dividerStyle.trim().isEmpty ? '＊　＊　＊' : _prefs.dividerStyle;
+    final insert = '$prefix　　$style\n';
     _controller.value = TextEditingValue(
       text: raw.replaceRange(at, sel.isValid ? sel.end : at, insert),
       selection: TextSelection.collapsed(offset: at + insert.length),
@@ -1859,25 +1967,67 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                   const Divider(height: 1),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text('敏感词处理', style: TextStyle(fontSize: 13)),
-                        const Spacer(),
-                        DropdownButton<String>(
-                          value: _prefs.sensitiveMode,
-                          underline: const SizedBox.shrink(),
-                          style: const TextStyle(fontSize: 12, color: AppColors.ink),
-                          items: const [
-                            DropdownMenuItem(value: 'highlight', child: Text('只高亮')),
-                            DropdownMenuItem(value: 'mask', child: Text('替换为＊')),
-                            DropdownMenuItem(value: 'split', child: Text('加分隔线')),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            for (final m in const [
+                              ('highlight', '只高亮', '不改正文'),
+                              ('mask', '替换为＊', '等长替换'),
+                              ('split', '加分隔线', '首字 + ·'),
+                            ])
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(8),
+                                    onTap: () async {
+                                      await state.updatePrefs((p) => p.sensitiveMode = m.$1);
+                                      setLocal(() {});
+                                      setState(() => _prefs = state.prefs);
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(vertical: 9),
+                                      decoration: BoxDecoration(
+                                        color: _prefs.sensitiveMode == m.$1
+                                            ? AppColors.accent
+                                            : AppColors.surface,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: _prefs.sensitiveMode == m.$1
+                                              ? AppColors.accent
+                                              : AppColors.line,
+                                          width: 0.8,
+                                        ),
+                                      ),
+                                      child: Column(
+                                        children: [
+                                          Text(m.$2,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                                color: _prefs.sensitiveMode == m.$1
+                                                    ? Colors.white
+                                                    : AppColors.ink,
+                                              )),
+                                          const SizedBox(height: 2),
+                                          Text(m.$3,
+                                              style: TextStyle(
+                                                fontSize: 9,
+                                                color: _prefs.sensitiveMode == m.$1
+                                                    ? Colors.white70
+                                                    : AppColors.inkSoft,
+                                              )),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                           ],
-                          onChanged: (v) async {
-                            if (v == null) return;
-                            await state.updatePrefs((p) => p.sensitiveMode = v);
-                            setLocal(() {});
-                            setState(() => _prefs = state.prefs);
-                          },
                         ),
                       ],
                     ),
@@ -2727,55 +2877,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         ),
       ),
     );
-  }
-
-  /// 把本章渲染成一张长图存到 exports/。不依赖分享插件，先保证能拿到图。
-  Future<void> _saveLongImage() async {
-    await _flush(force: true);
-    final book = _book;
-    final ch = _chapter;
-    if (book == null || ch == null) return;
-    const width = 1080.0;
-    const padding = 64.0;
-    final titleTp = TextPainter(
-      text: TextSpan(
-        text: '${ch.title}\n\n',
-        style: const TextStyle(fontSize: 50, fontWeight: FontWeight.w600, color: Color(0xFF232323)),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout(maxWidth: width - padding * 2);
-    final bodyTp = TextPainter(
-      text: TextSpan(
-        text: _controller.text,
-        style: const TextStyle(fontSize: 38, height: 1.9, color: Color(0xFF333333)),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout(maxWidth: width - padding * 2);
-    final height = padding * 2 + titleTp.height + bodyTp.height + 90;
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, width, height),
-      Paint()..color = const Color(0xFFFBF8F2),
-    );
-    titleTp.paint(canvas, const Offset(padding, padding));
-    bodyTp.paint(canvas, Offset(padding, padding + titleTp.height));
-    final footer = TextPainter(
-      text: TextSpan(
-        text: '${book.title} · 墨匣',
-        style: const TextStyle(fontSize: 26, color: Color(0xFF9A9288)),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout(maxWidth: width - padding * 2);
-    footer.paint(canvas, Offset(padding, height - padding - 30));
-    final image = await recorder.endRecording().toImage(width.toInt(), height.toInt());
-    final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    if (data == null) return;
-    await Store.ensureDir('exports');
-    final safe = '${book.title}-${ch.title}'.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-    final file = Store.file('exports/$safe-长图.png');
-    await file.writeAsBytes(data.buffer.asUint8List(), flush: true);
-    if (mounted) toast(context, '长图已保存：${file.path}');
   }
 
   Future<void> _jumpChapter(int direction) async {

@@ -523,7 +523,7 @@ class _BookTile extends StatelessWidget {
                 book.title,
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
-              subtitle: Text('${book.genre} · ${book.chapterCount} 章'),
+              subtitle: Text('${book.chapterCount} 章 · ${shortNumber(book.words)} 字'),
             ),
             const Divider(),
             ListTile(

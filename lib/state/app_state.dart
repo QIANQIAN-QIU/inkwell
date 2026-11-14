@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import '../core/files.dart';
 import '../core/txt_import.dart';
 import '../core/wordcount.dart';
 import '../data/repository.dart';
@@ -33,6 +34,7 @@ class AppState extends ChangeNotifier {
 
   /// 强制锁定与番茄钟
   WriterLock writerLock = WriterLock();
+  final Set<String> _loadedFontFamilies = {};
   PomodoroState pomodoro = PomodoroState();
   Timer? _lockTicker;
   bool _foreground = true;
@@ -64,6 +66,7 @@ class AppState extends ChangeNotifier {
             .where((e) => e.trim().isNotEmpty)
             .toList() ??
         [];
+    await ensureImportedFonts();
     writerLock = await LockStore.load();
     final pomoRaw = await Store.readText('pomodoro.json');
     if (pomoRaw != null) pomodoro = PomodoroState.fromJsonString(pomoRaw);
@@ -416,6 +419,49 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------------- 偏好 ----------------
+
+  /// 启动时把已导入的字体重新注册一遍，否则重启后字体 family 找不到会回退。
+  Future<void> ensureImportedFonts() async {
+    for (final f in prefs.importedFonts) {
+      final path = f['path'] ?? '';
+      final family = f['family'] ?? '';
+      final name = f['name'] ?? '';
+      if (path.isEmpty || family.isEmpty || name.isEmpty) continue;
+      if (_loadedFontFamilies.contains(family)) continue;
+      try {
+        await File(path).exists() ? await FilePick.registerFont(path, name) : null;
+        _loadedFontFamilies.add(family);
+      } catch (_) {
+        // 文件被删/损坏就跳过，不阻塞启动
+      }
+    }
+  }
+
+  Future<String?> importFontFromPicker() async {
+    final picked = await FilePick.pickFont();
+    if (picked == null) return null;
+    try {
+      final family = await FilePick.registerFont(picked.path, picked.name);
+      _loadedFontFamilies.add(family);
+      await updatePrefs((p) {
+        p.importedFonts = [
+          ...p.importedFonts,
+          {'name': picked.name, 'path': picked.path, 'family': family},
+        ];
+        p.fontFamily = family;
+      });
+      return picked.name;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> removeImportedFont(String family) async {
+    await updatePrefs((p) {
+      p.importedFonts = p.importedFonts.where((e) => e['family'] != family).toList();
+      if (p.fontFamily == family) p.fontFamily = 'PuHuiTi';
+    });
+  }
 
   Future<void> updatePrefs(void Function(EditorPrefs p) change) async {
     change(prefs);

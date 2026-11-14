@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../app.dart';
 import '../core/theme.dart';
@@ -73,19 +72,8 @@ class _SettingsPageState extends State<SettingsPage> {
               _tile(
                 icon: Icons.font_download_outlined,
                 title: '正文字体',
-                value: EditorFonts.options
-                    .firstWhere((e) => e.key == state.prefs.fontFamily,
-                        orElse: () => const MapEntry('PuHuiTi', '普惠体'))
-                    .value,
+                value: _fontLabel(state),
                 onTap: () => _pickFont(state),
-              ),
-              _tile(
-                icon: Icons.font_download_outlined,
-                title: '自定义字体文件',
-                value: state.prefs.customFontPath.isEmpty
-                    ? '未加载（支持 .ttf / .otf 路径）'
-                    : state.prefs.customFontPath,
-                onTap: () => _loadCustomFont(state),
               ),
               _switch(
                 title: '段首自动缩进',
@@ -318,38 +306,6 @@ class _SettingsPageState extends State<SettingsPage> {
     await state.updatePrefs((p) => p.sensitiveMode = pick);
   }
 
-  /// 从本地加载字体文件。用 FontLoader 注册成独立 family，
-  /// 不依赖 asset 打包，用户换字体不用重新编译。
-  Future<void> _loadCustomFont(AppState state) async {
-    final path = await promptText(
-      context,
-      title: '字体文件路径',
-      hint: r'D://字体//霞鹜文楷.ttf',
-      initial: state.prefs.customFontPath,
-    );
-    if (path == null) return;
-    final p = path.trim();
-    if (p.isEmpty) return;
-    final file = File(p);
-    if (!await file.exists()) {
-      if (mounted) toast(context, '找不到这个文件');
-      return;
-    }
-    try {
-      final bytes = await file.readAsBytes();
-      final family = 'CustomFont${p.hashCode.abs()}';
-      final loader = FontLoader(family)..addFont(Future.value(ByteData.view(bytes.buffer)));
-      await loader.load();
-      await state.updatePrefs((pref) {
-        pref.customFontPath = p;
-        pref.fontFamily = family;
-      });
-      if (mounted) toast(context, '字体已加载');
-    } catch (e) {
-      if (mounted) toast(context, '字体加载失败：$e');
-    }
-  }
-
   void _pickTheme(AppState state) {
     showModalBottomSheet(
       context: context,
@@ -405,28 +361,66 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  void _pickFont(AppState state) {
-    showModalBottomSheet(
+  String _fontLabel(AppState state) {
+    final f = state.prefs.fontFamily;
+    if (f.isEmpty || f == 'PuHuiTi') return '阿里普惠体（内置）';
+    for (final e in state.prefs.importedFonts) {
+      if (e['family'] == f) return '${e['name']}（已导入）';
+    }
+    return '阿里普惠体（内置）';
+  }
+
+  Future<void> _pickFont(AppState state) async {
+    final pick = await showModalBottomSheet<String>(
       context: context,
+      backgroundColor: AppColors.paper,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          children: EditorFonts.options
-              .map((e) => ListTile(
-                    title: Text(e.value,
-                        style: TextStyle(fontSize: 14, fontFamily: e.key.isEmpty ? null : e.key)),
-                    trailing: state.prefs.fontFamily == e.key
-                        ? const Icon(Icons.check, size: 18, color: AppColors.accent)
-                        : null,
-                    onTap: () {
-                      state.updatePrefs((x) => x.fontFamily = e.key);
-                      Navigator.pop(ctx);
-                    },
-                  ))
-              .toList(),
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 10),
+              child: Text('正文字体', style: TextStyle(fontSize: 12.5, color: AppColors.inkSoft)),
+            ),
+            ListTile(
+              title: const Text('阿里普惠体（内置）',
+                  style: TextStyle(fontSize: 14, fontFamily: 'PuHuiTi')),
+              trailing: state.prefs.fontFamily == 'PuHuiTi'
+                  ? const Icon(Icons.check, size: 18, color: AppColors.accent)
+                  : null,
+              onTap: () => Navigator.pop(ctx, 'PuHuiTi'),
+            ),
+            for (final f in state.prefs.importedFonts)
+              ListTile(
+                title: Text('${f['name']}',
+                    style: TextStyle(fontSize: 14, fontFamily: f['family'])),
+                subtitle: const Text('用户导入', style: TextStyle(fontSize: 10.5)),
+                trailing: state.prefs.fontFamily == f['family']
+                    ? const Icon(Icons.check, size: 18, color: AppColors.accent)
+                    : null,
+                onTap: () => Navigator.pop(ctx, f['family']),
+              ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.add, size: 19),
+              title: const Text('导入字体文件', style: TextStyle(fontSize: 13.5)),
+              subtitle: const Text('支持 .ttf / .otf，导入后可长期使用',
+                  style: TextStyle(fontSize: 10.5)),
+              onTap: () => Navigator.pop(ctx, '__import__'),
+            ),
+            const SizedBox(height: 4),
+          ],
         ),
       ),
     );
+    if (pick == null) return;
+    if (pick == '__import__') {
+      final name = await state.importFontFromPicker();
+      if (!mounted) return;
+      toast(context, name == null ? '没有导入字体' : '已导入：$name');
+      return;
+    }
+    await state.updatePrefs((p) => p.fontFamily = pick);
   }
 
   void _pickLineHeight(AppState state) {

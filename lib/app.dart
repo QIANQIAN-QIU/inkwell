@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/theme.dart';
 import 'ui/common.dart';
@@ -42,6 +43,14 @@ class InkwellApp extends StatelessWidget {
       child: MaterialApp(
         title: '墨匣',
         debugShowCheckedModeBanner: false,
+        // 不配这个，长按选词弹出来的就是英文 Cut / Copy / Paste
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
         theme: buildAppTheme(),
         // 锁定层必须挂在 Navigator 之上，否则进到编辑器路由后会被压在下面
         builder: (context, child) => LockHost(child: child ?? const SizedBox.shrink()),

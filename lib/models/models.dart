@@ -499,8 +499,11 @@ class EditorPrefs {
   /// 敏感词处理方式：highlight / mask / split
   String sensitiveMode;
 
-  /// 自定义字体文件路径（空则用内置字体）
-  String customFontPath;
+  /// 用户导入的字体：name / path / family
+  List<Map<String, String>> importedFonts;
+
+  /// 插入分割线的样式，可自定义
+  String dividerStyle;
 
   /// 对齐：left / center / right
   String textAlign;
@@ -530,11 +533,13 @@ class EditorPrefs {
     this.typingEffect = false,
     this.autoMarkCards = true,
     this.sensitiveMode = 'highlight',
-    this.customFontPath = '',
+    List<Map<String, String>>? importedFonts,
+    this.dividerStyle = '＊　＊　＊',
     this.textAlign = 'left',
     this.editorBgPath = '',
     List<String>? quickNames,
-  }) : quickNames = quickNames ?? ['江云'];
+  })  : quickNames = quickNames ?? ['江云'],
+        importedFonts = importedFonts ?? [];
 
   Map<String, dynamic> toJson() => {
         'theme': theme,
@@ -555,7 +560,8 @@ class EditorPrefs {
         'typingEffect': typingEffect,
         'autoMarkCards': autoMarkCards,
         'sensitiveMode': sensitiveMode,
-        'customFontPath': customFontPath,
+        'importedFonts': importedFonts,
+        'dividerStyle': dividerStyle,
         'textAlign': textAlign,
         'editorBgPath': editorBgPath,
         'quickNames': quickNames,
@@ -580,7 +586,11 @@ class EditorPrefs {
         typingEffect: j['typingEffect'] == true,
         autoMarkCards: j['autoMarkCards'] != false,
         sensitiveMode: (j['sensitiveMode'] ?? 'highlight') as String,
-        customFontPath: (j['customFontPath'] ?? '') as String,
+        importedFonts: ((j['importedFonts'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => e.map((k, v) => MapEntry('$k', '$v')))
+            .toList(),
+        dividerStyle: (j['dividerStyle'] ?? '＊　＊　＊') as String,
         textAlign: (j['textAlign'] ?? 'left') as String,
         editorBgPath: (j['editorBgPath'] ?? '') as String,
         quickNames: ((j['quickNames'] as List?) ?? const ['江云']).map((e) => '$e').toList(),
