@@ -581,35 +581,39 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (_panel != null) _panelBody(),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  if (MediaQuery.sizeOf(context).width >= 430)
-                    _tb(Icons.person_add_alt, '快捷名称', _openQuickNames),
-                  _tb(Icons.format_list_bulleted, '一键排版', _reformat),
-                  _sep(),
-                  _punct('，'),
-                  _punct('。'),
-                  _punct('“”'),
-                  _punct('：'),
-                  _punct('…'),
-                  _punct('！'),
-                  _sep(),
-                  _letterBtn('A', 0),
-                  _letterBtn('字', 1),
-                  _letterBtn('版', 2),
-                  _tb(Icons.more_horiz, '更多', () => _togglePanel(3)),
-                  _sep(),
-                  _tb(Icons.undo, '撤销', () {
-                    _undo.undo();
-                    _focus.requestFocus();
-                  }),
-                  _tb(Icons.redo, '重做', () {
-                    _undo.redo();
-                    _focus.requestFocus();
-                  }),
-                ],
+            // 单行横滑：窄屏放不下就滑，不挤也不拆行
+            SizedBox(
+              width: double.infinity,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _tbLabeled(Icons.person_pin_outlined, '名称', '插入名称（点名字直接插入）', _insertSheet),
+                    _tbLabeled(Icons.auto_fix_high, '排版', '一键排版（整章规范格式）', _reformat),
+                    _sep(),
+                    _punct('，'),
+                    _punct('。'),
+                    _punct('“”'),
+                    _punct('：'),
+                    _punct('…'),
+                    _punct('！'),
+                    _sep(),
+                    _letterBtn('A', 0),
+                    _letterBtn('字', 1),
+                    _letterBtn('版', 2),
+                    _tb(Icons.more_horiz, '更多（阅读 / 背景 / 长图）', () => _togglePanel(3)),
+                    _sep(),
+                    _tb(Icons.undo, '撤销', () {
+                      _undo.undo();
+                      _focus.requestFocus();
+                    }),
+                    _tb(Icons.redo, '重做', () {
+                      _undo.redo();
+                      _focus.requestFocus();
+                    }),
+                    const SizedBox(width: 4),
+                  ],
+                ),
               ),
             ),
           ],
@@ -1026,6 +1030,28 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                 const SizedBox(width: 5),
                 Text(tip.split(' ').last, style: TextStyle(fontSize: 10.5, color: _palette.faint)),
               ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 带小字的工具按钮：图标 + 8px 标签，只增高不增宽，
+  /// 用来区分「名称」「排版」这类光看图标猜不出来的入口。
+  Widget _tbLabeled(IconData icon, String label, String tip, VoidCallback? onTap) {
+    return Tooltip(
+      message: tip,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 18, color: _palette.text.withValues(alpha: 0.82)),
+              const SizedBox(height: 2),
+              Text(label, style: TextStyle(fontSize: 8.5, height: 1, color: _palette.faint)),
             ],
           ),
         ),
@@ -1765,16 +1791,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   // ---------------- 编辑辅助 ----------------
 
-  void _scrollToBottom() {
-    if (!_scroll.hasClients) return;
-    _scroll.animateTo(
-      _scroll.position.maxScrollExtent,
-      duration: const Duration(milliseconds: 260),
-      curve: Curves.easeOut,
-    );
-    _focus.requestFocus();
-  }
-
   void _insertDivider() {
     final sel = _controller.selection;
     final at = sel.isValid ? sel.start : _controller.text.length;
@@ -2308,36 +2324,52 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   // ---------------- 快捷工具条 ----------------
 
   Widget _quickActions() {
+    Widget group(List<Widget> items) => Row(mainAxisSize: MainAxisSize.min, children: items);
+    Widget gap() => Container(
+          width: 0.7,
+          height: 34,
+          margin: const EdgeInsets.symmetric(horizontal: 6),
+          color: _palette.divider,
+        );
+
     return Container(
-      height: 62,
+      height: 66,
       color: _palette.uiBar,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         children: [
-          _qa(Icons.auto_awesome_outlined, '生成器', () {
-            showGeneratorMenu(context, onInsert: (text) => _insertRaw(text));
-          }),
-          _qa(Icons.lightbulb_outline, '灵感随笔', _openNotesSheet),
-          _qa(Icons.history, '时光机', _openHistory),
-          _qa(Icons.search, '查找替换', _openFind),
-          _qa(Icons.lock_outline, '码字锁定', () => showLockDialog(context)),
-          _qa(Icons.tune, '排版设置', _openLayoutSettings),
-          _qa(Icons.title, '复制标题', _copyTitle),
-          _qa(Icons.copy_all_outlined, '复制正文', _copyBody),
-          _qa(Icons.gpp_maybe_outlined, '敏感词检测', _openSensitive),
-          _qa(Icons.chevron_left, '上一章', () => _jumpChapter(-1)),
-          _qa(Icons.chevron_right, '下一章', () => _jumpChapter(1)),
-          _qa(Icons.ios_share, '导出本章', _exportChapter),
-          _qa(Icons.timer_outlined, '番茄钟', () => showPomodoroSheet(context)),
-          _qa(Icons.account_tree_outlined, '书籍大纲', () {
-            Navigator.of(context).push(MaterialPageRoute(
-              builder: (_) => BookPage(bookId: widget.bookId, initialTab: 1),
-            ));
-          }),
-          _qa(Icons.fullscreen, '专注模式', () => setState(() => _immersive = true)),
-          _qa(Icons.person_outline, '快捷名称', _insertSheet),
-          _qa(Icons.vertical_align_bottom, '定位末尾', _scrollToBottom),
+          group([
+            _qa(Icons.auto_awesome_outlined, '生成器', () {
+              showGeneratorMenu(context, onInsert: (text) => _insertRaw(text));
+            }),
+            _qa(Icons.lightbulb_outline, '灵感随笔', _openNotesSheet),
+            _qa(Icons.history, '历史版本', _openHistory),
+            _qa(Icons.search, '查找替换', _openFind),
+          ]),
+          gap(),
+          group([
+            _qa(Icons.lock_outline, '码字锁定', () => showLockDialog(context)),
+            _qa(Icons.timer_outlined, '番茄钟', () => showPomodoroSheet(context)),
+            _qa(Icons.tune, '排版格式', _openLayoutSettings),
+            _qa(Icons.gpp_maybe_outlined, '敏感词', _openSensitive),
+          ]),
+          gap(),
+          group([
+            _qa(Icons.person_pin_outlined, '插入名称', _insertSheet),
+            _qa(Icons.chevron_left, '上一章', () => _jumpChapter(-1)),
+            _qa(Icons.chevron_right, '下一章', () => _jumpChapter(1)),
+            _qa(Icons.ios_share, '导出本章', _exportChapter),
+          ]),
+          gap(),
+          group([
+            _qa(Icons.account_tree_outlined, '书籍大纲', () {
+              Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => BookPage(bookId: widget.bookId, initialTab: 1),
+              ));
+            }),
+            _qa(Icons.fullscreen, '沉浸全屏', () => setState(() => _immersive = true)),
+          ]),
         ],
       ),
     );
@@ -2371,19 +2403,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       selection: TextSelection.collapsed(offset: at + text.length),
     );
     _focus.requestFocus();
-  }
-
-  Future<void> _copyTitle() async {
-    final title = _chapter?.title ?? '';
-    if (title.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: title));
-    if (mounted) toast(context, '已复制标题');
-  }
-
-  Future<void> _copyBody() async {
-    if (_controller.text.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: _controller.text));
-    if (mounted) toast(context, '已复制正文');
   }
 
   Widget _readingExit() {
