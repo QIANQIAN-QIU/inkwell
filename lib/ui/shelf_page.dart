@@ -225,27 +225,117 @@ class _ShelfPageState extends State<ShelfPage> {
           visualDensity: VisualDensity.compact,
         ),
         if (compact)
-          PopupMenuButton<String>(
+          IconButton(
             icon: const Icon(Icons.more_horiz, size: 21),
             tooltip: '更多',
-            onSelected: (v) async {
-              if (v == 'mode') {
-                setState(() => _listMode = !_listMode);
-              } else if (v == 'material') {
-                Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const MaterialsPage()),
-                );
-              } else if (v == 'import') {
-                await _pickBookToImport(context, state);
-              }
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(value: 'mode', child: Text(_listMode ? '卡片模式' : '书架模式')),
-              const PopupMenuItem(value: 'material', child: Text('写作素材')),
-              const PopupMenuItem(value: 'import', child: Text('导入书籍')),
-            ],
+            onPressed: () => _openMoreSheet(context, state),
           ),
       ],
+    );
+  }
+
+  Future<void> _openMoreSheet(BuildContext context, AppState state) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.paper,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(4, 0, 4, 10),
+                child: Text('更多',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              ),
+              _moreTile(
+                ctx,
+                icon: _listMode ? Icons.grid_view_rounded : Icons.view_list_rounded,
+                title: _listMode ? '卡片模式' : '书架模式',
+                subtitle: '切换书籍的展示方式',
+                onTap: () {
+                  Navigator.pop(ctx);
+                  setState(() => _listMode = !_listMode);
+                },
+              ),
+              _moreTile(
+                ctx,
+                icon: Icons.local_library_outlined,
+                title: '写作素材',
+                subtitle: '诗词、成语、好词好句、人物与景物描写',
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const MaterialsPage()),
+                  );
+                },
+              ),
+              _moreTile(
+                ctx,
+                icon: Icons.upload_file_outlined,
+                title: '导入书籍',
+                subtitle: '从 TXT 导入，自动按章节拆分',
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickBookToImport(context, state);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _moreTile(
+    BuildContext ctx, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 9),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: const BoxDecoration(
+                color: AppColors.accentSoft,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 19, color: AppColors.accent),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title,
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 10.5, color: AppColors.inkSoft)),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right, size: 18, color: AppColors.inkSoft),
+          ],
+        ),
+      ),
     );
   }
 
