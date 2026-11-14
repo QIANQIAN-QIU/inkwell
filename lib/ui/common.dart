@@ -78,12 +78,12 @@ class EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 顺序很重要：滚动容器在外、居中在内。
-    // 反过来写，SingleChildScrollView 会把宽度收缩到内容宽度，整块会歪向一侧。
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-      child: Center(
-        child: ConstrainedBox(
+    // 外层滚动、内层居中。用 LayoutBuilder 拿到可用高度，
+    // 内容不足时把它撑满并垂直居中；真放不下（小屏 / 大字体）时照常滚动。
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxH = constraints.maxHeight;
+        final body = ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 460),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -122,8 +122,18 @@ class EmptyState extends StatelessWidget {
               if (action != null) ...[const SizedBox(height: 20), action!],
             ],
           ),
-        ),
-      ),
+        );
+
+        return SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+          child: maxH.isFinite
+              ? ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: (maxH - 48).clamp(0, double.infinity)),
+                  child: Center(child: body),
+                )
+              : Center(child: body),
+        );
+      },
     );
   }
 }

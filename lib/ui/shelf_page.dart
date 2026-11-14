@@ -60,27 +60,16 @@ class _ShelfPageState extends State<ShelfPage> {
             if (books.isNotEmpty)
               SliverToBoxAdapter(child: _continueCard(context, state, books)),
             if (books.isEmpty)
-              SliverToBoxAdapter(
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.only(top: 56),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 460),
-                        child: EmptyState(
-                          icon: Icons.auto_stories_outlined,
-                          title: '书架还是空的',
-                          description: '新建一部作品，从第一章开始。\n所有内容都存在本机，随时可备份到云端。',
-                          action: FilledButton.icon(
-                            onPressed: () => _createBook(context),
-                            icon: const Icon(Icons.add, size: 18),
-                            label: const Text('新建作品'),
-                          ),
-                        ),
-                      ),
-                    ],
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: EmptyState(
+                  icon: Icons.auto_stories_outlined,
+                  title: '书架还是空的',
+                  description: '新建一部作品，从第一章开始。\n所有内容都存在本机，随时可备份到云端。',
+                  action: FilledButton.icon(
+                    onPressed: () => _createBook(context),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新建作品'),
                   ),
                 ),
               )
