@@ -184,6 +184,23 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   void _onTextChanged() {
     final text = _controller.text;
     if (text != _lastText) {
+
+      // 兜底补缩进：部分平台的回车提交不经过 inputFormatters
+      final fixed = indentOnInsertedNewline(
+        _lastText,
+        text,
+        _controller.selection.baseOffset,
+        enabled: _prefs.autoIndent,
+        blankLine: _prefs.blankLineBetweenParagraphs,
+      );
+      if (fixed.text != text) {
+        _lastText = fixed.text;
+        _controller.value = TextEditingValue(
+          text: fixed.text,
+          selection: TextSelection.collapsed(offset: fixed.caret),
+        );
+        return;
+      }
       // 正文一变就同步位移样式区间，否则加粗会粘在错误的字上
       _styles = adjustForEdit(_styles, _lastText, text);
       _controller.richSpans = _styles;
@@ -378,7 +395,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                                   forceStrutHeight: true,
                                 ),
                                 inputFormatters: [
-                                  _WriteFormatter(
+                                  WriteFormatter(
                                     autoIndent: _prefs.autoIndent,
                                     blankLine: _prefs.blankLineBetweenParagraphs,
                                     autoPair: _prefs.autoPairPunctuation,
@@ -2944,84 +2961,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 ///
 /// 这些都在 formatter 里做，而不是在 onChange 里回写 controller ——
 /// 后者会让输入法组字中断，中文输入体验直接报废。
-class _WriteFormatter extends TextInputFormatter {
-  _WriteFormatter({
-    required this.autoIndent,
-    required this.blankLine,
-    required this.autoPair,
-    required this.cnEnSpace,
-  });
-
-  final bool autoIndent;
-  final bool blankLine;
-  final bool autoPair;
-  final bool cnEnSpace;
-
-  static const _pairs = {
-    '“': '”',
-    '‘': '’',
-    '（': '）',
-    '《': '》',
-    '【': '】',
-    '「': '」',
-    '『': '』',
-    '〔': '〕',
-  };
-
-  static bool _isAsciiWord(int c) =>
-      (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A);
-
-  static bool _isHan(int c) =>
-      (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF);
-
-  @override
-  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
-    final added = newValue.text.length - oldValue.text.length;
-    if (added != 1 || !newValue.selection.isCollapsed) return newValue;
-    final offset = newValue.selection.baseOffset;
-    if (offset <= 0 || offset > newValue.text.length) return newValue;
-
-    final inserted = newValue.text[offset - 1];
-    var text = newValue.text;
-    var caret = offset;
-
-    // 自动配对括号/引号
-    if (autoPair && _pairs.containsKey(inserted)) {
-      final closer = _pairs[inserted]!;
-      final next = offset < text.length ? text[offset] : '';
-      if (next != closer) {
-        text = '${text.substring(0, offset)}$closer${text.substring(offset)}';
-        caret = offset;
-      }
-    }
-
-    // 中英文之间补空格
-    if (cnEnSpace && caret > 0 && caret <= text.length) {
-      final prev = caret > 1 ? text.codeUnitAt(caret - 2) : 0;
-      final cur = text.codeUnitAt(caret - 1);
-      final prevChar = prev == 0 ? '' : String.fromCharCode(prev);
-      if ((_isHan(prev) && _isAsciiWord(cur)) || (_isAsciiWord(prev) && _isHan(cur))) {
-        if (prevChar != ' ' && prevChar != '\u3000') {
-          text = '${text.substring(0, caret - 1)} ${text.substring(caret - 1)}';
-          caret += 1;
-        }
-      }
-    }
-
-    // 回车补缩进。
-    // 之前只在「空行」上补，正常分段时 before 是上一段文字、永远不满足条件，
-    // 所以首行缩进看着像没生效。这里改成每次回车都补，除非新行本身已经以全角空格开头。
-    if (autoIndent && text[caret - 1] == '\n') {
-      final r = indentAfterEnter(text, caret, enabled: autoIndent, blankLine: blankLine);
-      text = r.text;
-      caret = r.caret;
-    }
-
-    if (text == newValue.text && caret == offset) return newValue;
-    return TextEditingValue(text: text, selection: TextSelection.collapsed(offset: caret));
-  }
-}
-
 /// 带标注的输入控制器：敏感词、人物卡姓名、选区内样式都在这里合成。
 ///
 /// 只用一个 TextSpan 树，而不是叠几层 Widget —— 叠层会让光标、
