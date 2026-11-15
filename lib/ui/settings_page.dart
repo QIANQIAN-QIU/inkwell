@@ -11,7 +11,10 @@ import 'common.dart';
 import 'lock_page.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, this.section});
+
+  /// null = 设置菜单；writing/typeset/data/about = 二级页
+  final String? section;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -42,15 +45,16 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
+    if (widget.section == null) return _menuPage(state);
     return Scaffold(
       backgroundColor: AppColors.paper,
+      appBar: AppBar(title: Text(_sectionTitle(widget.section!))),
       body: SafeArea(
         child: PageWidth(
           child: ListView(
-          padding: const EdgeInsets.only(bottom: 90),
+          padding: const EdgeInsets.only(top: 4, bottom: 90),
           children: [
-            const PageHeader(title: '设置', subtitle: '写作偏好与本机数据'),
-            _block('写作默认', [
+            if (widget.section == 'writing') _block('', [
               _tile(
                 icon: Icons.palette_outlined,
                 title: '写作底色',
@@ -94,7 +98,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 onChanged: (v) => state.updatePrefs((p) => p.countPunctuation = v),
               ),
             ]),
-            _block('排版与码字', [
+            if (widget.section == 'typeset') _block('', [
               _switch(
                 title: '段间空一行',
                 subtitle: '回车另起一段时中间留一空行',
@@ -154,7 +158,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     : () => showLockDialog(context),
               ),
             ]),
-            _block('数据', [
+            if (widget.section == 'data') _block('', [
               _tile(
                 icon: Icons.storage_outlined,
                 title: '本机占用',
@@ -191,8 +195,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 onTap: _showBackups,
               ),
             ]),
-            _SyncBlock(onChanged: _refresh),
-            _block('关于', [
+            if (widget.section == 'data') _SyncBlock(onChanged: _refresh),
+            if (widget.section == 'about') _block('', [
               _tile(
                 icon: Icons.info_outline,
                 title: '版本',
@@ -216,16 +220,120 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  String _sectionTitle(String key) => switch (key) {
+        'writing' => '写作默认',
+        'typeset' => '排版与码字',
+        'data' => '数据与同步',
+        'about' => '关于',
+        _ => '设置',
+      };
+
+  Widget _menuPage(AppState state) {
+    return Scaffold(
+      backgroundColor: AppColors.paper,
+      body: SafeArea(
+        child: PageWidth(
+          child: ListView(
+            padding: const EdgeInsets.only(bottom: 90),
+            children: [
+              const PageHeader(title: '设置', subtitle: '写作偏好与本机数据'),
+              _entry(
+                icon: Icons.edit_note,
+                title: '写作默认',
+                subtitle: '底色、字号、行距、正文字体、段首缩进',
+                section: 'writing',
+              ),
+              _entry(
+                icon: Icons.format_line_spacing,
+                title: '排版与码字',
+                subtitle: '标点、网格、人物标记、敏感词、番茄钟与锁定',
+                section: 'typeset',
+              ),
+              _entry(
+                icon: Icons.cloud_sync_outlined,
+                title: '数据与同步',
+                subtitle: '本机占用、备份恢复、WebDAV 同步',
+                section: 'data',
+              ),
+              _entry(
+                icon: Icons.info_outline,
+                title: '关于',
+                subtitle: '版本信息与数据存放说明',
+                section: 'about',
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(22, 18, 22, 0),
+                child: Text(
+                  '所有设置只影响本机，不会上传。',
+                  style: TextStyle(fontSize: 11, color: AppColors.inkSoft),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _entry({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required String section,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => SettingsPage(section: section)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 10, 18, 10),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: const BoxDecoration(
+                color: AppColors.accentSoft,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 21, color: AppColors.accent),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title,
+                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 3),
+                  Text(subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, color: AppColors.inkSoft)),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right, size: 18, color: AppColors.inkSoft),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _block(String title, List<Widget> children) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(22, 6, 22, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.only(left: 2, bottom: 8),
-            child: Text(title, style: const TextStyle(fontSize: 12, color: AppColors.inkSoft, letterSpacing: 0.6)),
-          ),
+          if (title.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 2, bottom: 8),
+              child: Text(title,
+                  style: const TextStyle(
+                      fontSize: 12, color: AppColors.inkSoft, letterSpacing: 0.6)),
+            ),
           Container(
             decoration: BoxDecoration(
               color: AppColors.surface,

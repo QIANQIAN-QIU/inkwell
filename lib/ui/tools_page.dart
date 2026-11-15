@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import '../app.dart';
 import '../core/theme.dart';
 import '../core/names.dart';
-import '../core/wordcount.dart';
 import 'common.dart';
 import 'editor_page.dart';
 import 'materials_page.dart';
@@ -58,12 +57,6 @@ class ToolsPage extends StatelessWidget {
                     title: '敏感词',
                     subtitle: '自己维护词表，全书扫描 + 编辑器内高亮',
                     onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SensitivePage())),
-                  ),
-                  _ToolCard(
-                    icon: Icons.calculate_outlined,
-                    title: '字数换算',
-                    subtitle: '字数 / 阅读时长 / 日更天数',
-                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const WordMathPage())),
                   ),
                 ],
               ),
@@ -450,6 +443,7 @@ class _CheckupPageState extends State<CheckupPage> {
   bool _running = false;
   bool _done = false;
   List<_Issue> _issues = [];
+  String? _bookId;
 
   Future<void> _run() async {
     final state = AppScope.read(context);
@@ -458,7 +452,10 @@ class _CheckupPageState extends State<CheckupPage> {
       _issues = [];
     });
     final issues = <_Issue>[];
-    for (final book in state.books) {
+    final books = _bookId == null
+        ? state.books
+        : state.books.where((b) => b.id == _bookId).toList();
+    for (final book in books) {
       for (final v in book.volumes) {
         for (final c in v.chapters) {
           final body = (await state.loadBody(book.id, c.id)).trim();
@@ -498,6 +495,65 @@ class _CheckupPageState extends State<CheckupPage> {
     });
   }
 
+  String _bookTitle(BuildContext context) {
+    if (_bookId == null) return '全部作品';
+    final state = AppScope.of(context);
+    for (final b in state.books) {
+      if (b.id == _bookId) return b.title;
+    }
+    return '全部作品';
+  }
+
+  Future<void> _pickBook() async {
+    final state = AppScope.read(context);
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: AppColors.paper,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text('选择书籍', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.all_inbox_outlined, size: 19),
+              title: const Text('全部作品'),
+              trailing: _bookId == null
+                  ? const Icon(Icons.check, size: 18, color: AppColors.accent)
+                  : null,
+              onTap: () => Navigator.pop(ctx, '__all__'),
+            ),
+            for (final b in state.books)
+              ListTile(
+                leading: const Icon(Icons.menu_book_outlined, size: 19),
+                title: Text(b.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text('${b.chapterCount} 章',
+                    style: const TextStyle(fontSize: 10.5)),
+                trailing: _bookId == b.id
+                    ? const Icon(Icons.check, size: 18, color: AppColors.accent)
+                    : null,
+                onTap: () => Navigator.pop(ctx, b.id),
+              ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
+    );
+    if (picked == null) return;
+    setState(() {
+      _bookId = picked == '__all__' ? null : picked;
+      _done = false;
+      _issues = [];
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -506,7 +562,33 @@ class _CheckupPageState extends State<CheckupPage> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(22, 4, 22, 12),
+            padding: const EdgeInsets.fromLTRB(22, 6, 22, 8),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: _pickBook,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.line, width: 0.7),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.menu_book_outlined, size: 17, color: AppColors.accent),
+                    const SizedBox(width: 8),
+                    Text(_bookTitle(context),
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    const Spacer(),
+                    const Text('切换', style: TextStyle(fontSize: 11, color: AppColors.inkSoft)),
+                    const Icon(Icons.chevron_right, size: 17, color: AppColors.inkSoft),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
             child: Row(
               children: [
                 const Expanded(
@@ -529,7 +611,7 @@ class _CheckupPageState extends State<CheckupPage> {
           const Divider(),
           Expanded(
             child: !_done
-                ? const EmptyState(icon: Icons.fact_check_outlined, title: '还没检查', description: '点右上角「开始检查」')
+                ? const EmptyState(icon: Icons.fact_check_outlined, title: '还没检查', description: '点右侧「开始检查」')
                 : _issues.isEmpty
                     ? const EmptyState(
                         icon: Icons.check_circle_outline,
@@ -564,73 +646,6 @@ class _CheckupPageState extends State<CheckupPage> {
                         },
                       ),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-// ---------------- 字数换算 ----------------
-
-class WordMathPage extends StatefulWidget {
-  const WordMathPage({super.key});
-
-  @override
-  State<WordMathPage> createState() => _WordMathPageState();
-}
-
-class _WordMathPageState extends State<WordMathPage> {
-  final _controller = TextEditingController();
-  int _words = 0;
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final minutes = TextCounter.readingMinutes(_words);
-    final hours = minutes / 60;
-    return Scaffold(
-      backgroundColor: AppColors.paper,
-      appBar: AppBar(title: const Text('字数换算')),
-      body: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          TextField(
-            controller: _controller,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(hintText: '输入字数，例如 300000'),
-            onChanged: (v) => setState(() => _words = int.tryParse(v.trim()) ?? 0),
-          ),
-          const SizedBox(height: 18),
-          _row('按 400 字/分钟阅读', minutes >= 60
-              ? '约 ${hours.toStringAsFixed(1)} 小时'
-              : '$minutes 分钟'),
-          _row('按日更 3000 字', '${(_words / 3000).toStringAsFixed(1)} 天'),
-          _row('按日更 6000 字', '${(_words / 6000).toStringAsFixed(1)} 天'),
-          _row('按日更 10000 字', '${(_words / 10000).toStringAsFixed(1)} 天'),
-          _row('折合出版页（约 800 字/页）', '${(_words / 800).toStringAsFixed(0)} 页'),
-          const SizedBox(height: 20),
-          const Text(
-            '注：阅读速度与日更字数都是估算，实际以平台规则为准。',
-            style: TextStyle(fontSize: 11.5, color: AppColors.inkSoft, height: 1.6),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _row(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 9),
-      child: Row(
-        children: [
-          Text(label, style: const TextStyle(fontSize: 13, color: AppColors.inkSoft)),
-          const Spacer(),
-          Text(value, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
         ],
       ),
     );

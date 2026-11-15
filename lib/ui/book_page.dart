@@ -479,24 +479,11 @@ class _CatalogTabState extends State<_CatalogTab> {
                       icon: const Icon(Icons.add, size: 18),
                       visualDensity: VisualDensity.compact,
                     ),
-                    PopupMenuButton<String>(
+                    IconButton(
+                      tooltip: '卷操作',
+                      onPressed: () => _volumeMenu(context, state, book, v),
                       icon: const Icon(Icons.more_vert, size: 17),
-                      onSelected: (val) async {
-                        if (val == 'rename') {
-                          final n = await promptText(context, title: '卷名', initial: v.title);
-                          if (n != null && n.trim().isNotEmpty) {
-                            await state.renameVolume(book.id, v.id, n.trim());
-                          }
-                        } else if (val == 'delete') {
-                          final ok = await confirm(context,
-                              title: '删除「${v.title}」？', message: '该卷下所有章节都会被删除。', danger: true);
-                          if (ok) await state.deleteVolume(book.id, v.id);
-                        }
-                      },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'rename', child: Text('重命名卷')),
-                        PopupMenuItem(value: 'delete', child: Text('删除卷')),
-                      ],
+                      visualDensity: VisualDensity.compact,
                     ),
                   ],
                 ),
@@ -507,6 +494,87 @@ class _CatalogTabState extends State<_CatalogTab> {
           ],
         );
       },
+    );
+  }
+
+  Future<void> _volumeMenu(
+      BuildContext context, AppState state, Book book, Volume volume) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.paper,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+                child: Text(volume.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                child: Text('${volume.chapters.length} 章 · ${shortNumber(volume.words)} 字',
+                    style: const TextStyle(fontSize: 11, color: AppColors.inkSoft)),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: const BoxDecoration(
+                    color: AppColors.accentSoft,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.drive_file_rename_outline,
+                      size: 19, color: AppColors.accent),
+                ),
+                title: const Text('重命名卷', style: TextStyle(fontSize: 14)),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final n = await promptText(context, title: '卷名', initial: volume.title);
+                  if (n != null && n.trim().isNotEmpty) {
+                    await state.renameVolume(book.id, volume.id, n.trim());
+                  }
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: AppColors.danger.withValues(alpha: 0.1),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.delete_outline, size: 19, color: AppColors.danger),
+                ),
+                title: const Text('删除卷',
+                    style: TextStyle(fontSize: 14, color: AppColors.danger)),
+                subtitle: const Text('该卷下所有章节都会被删除',
+                    style: TextStyle(fontSize: 10.5)),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final ok = await confirm(context,
+                      title: '删除「${volume.title}」？',
+                      message: '该卷下所有章节都会被删除。',
+                      danger: true);
+                  if (ok) await state.deleteVolume(book.id, volume.id);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

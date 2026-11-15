@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../app.dart';
 import '../core/files.dart';
 import '../core/theme.dart';
+import '../core/typing.dart';
 import 'book_page.dart';
 import 'generators.dart';
 import 'import_page.dart';
@@ -3007,15 +3008,13 @@ class _WriteFormatter extends TextInputFormatter {
       }
     }
 
-    // 回车补缩进
+    // 回车补缩进。
+    // 之前只在「空行」上补，正常分段时 before 是上一段文字、永远不满足条件，
+    // 所以首行缩进看着像没生效。这里改成每次回车都补，除非新行本身已经以全角空格开头。
     if (autoIndent && text[caret - 1] == '\n') {
-      final before = text.substring(0, caret - 1);
-      final atLineStart = before.isEmpty || before.endsWith('\n');
-      if (atLineStart) {
-        final indent = blankLine ? '\n　　' : '　　';
-        text = '${text.substring(0, caret)}$indent${text.substring(caret)}';
-        caret += indent.length;
-      }
+      final r = indentAfterEnter(text, caret, enabled: autoIndent, blankLine: blankLine);
+      text = r.text;
+      caret = r.caret;
     }
 
     if (text == newValue.text && caret == offset) return newValue;
