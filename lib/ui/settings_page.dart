@@ -80,12 +80,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 onTap: () => _pickFont(state),
               ),
               _switch(
-                title: '段首自动缩进',
-                subtitle: '回车换段时自动补两个全角空格',
-                value: state.prefs.autoIndent,
-                onChanged: (v) => state.updatePrefs((p) => p.autoIndent = v),
-              ),
-              _switch(
                 title: '打字机模式',
                 subtitle: '输入时光标所在行保持在屏幕中部',
                 value: state.prefs.typewriter,
@@ -99,6 +93,12 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ]),
             if (widget.section == 'typeset') _block('', [
+              _switch(
+                title: '段首自动缩进',
+                subtitle: '回车换段时自动补四个空格',
+                value: state.prefs.autoIndent,
+                onChanged: (v) => state.updatePrefs((p) => p.autoIndent = v),
+              ),
               _switch(
                 title: '段间空一行',
                 subtitle: '回车另起一段时中间留一空行',
@@ -240,13 +240,13 @@ class _SettingsPageState extends State<SettingsPage> {
               _entry(
                 icon: Icons.edit_note,
                 title: '写作默认',
-                subtitle: '底色、字号、行距、正文字体、段首缩进',
+                subtitle: '底色、字号、行距、正文字体',
                 section: 'writing',
               ),
               _entry(
                 icon: Icons.format_line_spacing,
                 title: '排版与码字',
-                subtitle: '标点、网格、人物标记、敏感词、番茄钟与锁定',
+                subtitle: '段首缩进、标点、网格、敏感词、番茄钟与锁定',
                 section: 'typeset',
               ),
               _entry(
