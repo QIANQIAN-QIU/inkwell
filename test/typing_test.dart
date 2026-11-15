@@ -5,19 +5,20 @@ import 'package:inkwell/core/typing.dart';
 void main() {
   _formatterTests();
   _listenerTests();
+  _crlfTests();
 
   group('回车缩进', () {
     test('正常分段：行尾回车后补两个全角空格', () {
       const text = '第一段。\n';
       final r = indentAfterEnter(text, text.length, enabled: true, blankLine: false);
-      expect(r.text, '第一段。\n　　');
+      expect(r.text, '第一段。\n    ');
       expect(r.caret, r.text.length);
     });
 
     test('段间空行模式：先多一个空行再缩进', () {
       const text = '第一段。\n';
       final r = indentAfterEnter(text, text.length, enabled: true, blankLine: true);
-      expect(r.text, '第一段。\n\n　　');
+      expect(r.text, '第一段。\n\n    ');
     });
 
     test('开关关闭时不动', () {
@@ -27,7 +28,7 @@ void main() {
     });
 
     test('新行已经有缩进时不会叠第二层', () {
-      const text = '第一段。\n　　';
+      const text = '第一段。\n    ';
       final r = indentAfterEnter(text, 5, enabled: true, blankLine: false);
       expect(r.text, text);
     });
@@ -59,7 +60,7 @@ void _formatterTests() {
         selection: TextSelection.collapsed(offset: 4),
       );
       final out = f().formatEditUpdate(old, now);
-      expect(out.text, 'abc\n　　');
+      expect(out.text, 'abc\n    ');
       expect(out.selection.baseOffset, out.text.length);
     });
 
@@ -73,7 +74,7 @@ void _formatterTests() {
         selection: TextSelection.collapsed(offset: 4),
       );
       final out = f(blankLine: true).formatEditUpdate(old, now);
-      expect(out.text, 'abc\n\n　　');
+      expect(out.text, 'abc\n\n    ');
     });
 
     test('关闭开关时保持原样', () {
@@ -91,15 +92,15 @@ void _formatterTests() {
 
     test('新行已有缩进不叠加', () {
       const old = TextEditingValue(
-        text: 'abc\n　　',
+        text: 'abc\n    ',
         selection: TextSelection.collapsed(offset: 4),
       );
       const now = TextEditingValue(
-        text: 'abc\n\n　　',
+        text: 'abc\n\n    ',
         selection: TextSelection.collapsed(offset: 5),
       );
       final out = f().formatEditUpdate(old, now);
-      expect(out.text, 'abc\n\n　　');
+      expect(out.text, 'abc\n\n    ');
     });
   });
 }
@@ -109,14 +110,14 @@ void _listenerTests() {
     test('只插入一个换行时补两个全角空格', () {
       final r = indentOnInsertedNewline('abc', 'abc\n', 4,
           enabled: true, blankLine: false);
-      expect(r.text, 'abc\n　　');
+      expect(r.text, 'abc\n    ');
       expect(r.caret, r.text.length);
     });
 
     test('段间空行模式', () {
       final r = indentOnInsertedNewline('abc', 'abc\n', 4,
           enabled: true, blankLine: true);
-      expect(r.text, 'abc\n\n　　');
+      expect(r.text, 'abc\n\n    ');
     });
 
     test('普通打字不误触发', () {
@@ -129,6 +130,31 @@ void _listenerTests() {
       final r = indentOnInsertedNewline('abc', 'abc\n', 4,
           enabled: false, blankLine: false);
       expect(r.text, 'abc\n');
+    });
+  });
+}
+
+void _crlfTests() {
+  group('CRLF 回车缩进', () {
+    test('\\r\\n 也补两个全角空格', () {
+      final r = indentOnInsertedNewline('abc', 'abc\r\n', 5,
+          enabled: true, blankLine: false);
+      expect(r.text, 'abc\r\n    ');
+    });
+
+    test('formatter 接受 \\r\\n', () {
+      final f = WriteFormatter(
+        autoIndent: true, blankLine: false, autoPair: false, cnEnSpace: false);
+      const old = TextEditingValue(text: 'abc', selection: TextSelection.collapsed(offset: 3));
+      const now = TextEditingValue(text: 'abc\r\n', selection: TextSelection.collapsed(offset: 5));
+      final out = f.formatEditUpdate(old, now);
+      expect(out.text, 'abc\r\n    ');
+    });
+
+    test('粘贴两个普通字符不触发', () {
+      final r = indentOnInsertedNewline('abc', 'abcXY', 5,
+          enabled: true, blankLine: false);
+      expect(r.text, 'abcXY');
     });
   });
 }

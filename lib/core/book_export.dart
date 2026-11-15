@@ -3,6 +3,7 @@ import 'dart:io';
 import '../data/store.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
+import 'typing.dart';
 
 /// 导出全书 TXT。
 ///
@@ -41,7 +42,7 @@ String _indentBody(String body) {
       .map((line) {
         final t = line.trimRight();
         if (t.trim().isEmpty) return '';
-        return t.startsWith('　　') ? t : '　　${t.trimLeft()}';
+        return t.startsWith(kParagraphIndent) ? t : '$kParagraphIndent${t.trimLeft()}';
       })
       .join('\n');
 }

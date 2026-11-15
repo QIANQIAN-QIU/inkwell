@@ -1,5 +1,9 @@
 import 'package:flutter/services.dart';
 
+/// 段首缩进用普通空格。内置的阿里普惠体没有 U+3000 的字形映射，
+/// 用全角空格会出现「文件里有、屏幕上零宽」的假缩进。
+const String kParagraphIndent = '    ';
+
 /// 回车后的缩进处理。
 ///
 /// 抽成纯函数是为了能写测试：之前这段逻辑只在「空行」上补缩进，
@@ -14,8 +18,10 @@ import 'package:flutter/services.dart';
   if (text[caret - 1] != '\n') return (text: text, caret: caret);
   final after = caret <= text.length ? text.substring(caret) : '';
   // 新行已经是缩进过的，就别再叠一层
-  if (after.startsWith('　　')) return (text: text, caret: caret);
-  final indent = blankLine ? '\n　　' : '　　';
+  if (after.startsWith('　　') || after.startsWith(kParagraphIndent)) {
+    return (text: text, caret: caret);
+  }
+  final indent = blankLine ? '\n$kParagraphIndent' : kParagraphIndent;
   return (
     text: '${text.substring(0, caret)}$indent${text.substring(caret)}',
     caret: caret + indent.length,
@@ -55,8 +61,10 @@ class WriteFormatter extends TextInputFormatter {
   @override
   TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
     final added = newValue.text.length - oldValue.text.length;
-    if (added != 1 || !newValue.selection.isCollapsed) return newValue;
+    if (added < 1 || added > 2 || !newValue.selection.isCollapsed) return newValue;
     final offset = newValue.selection.baseOffset;
+    // 只接受换行（\n 或 \r\n），避免把粘贴的两个字符当成回车
+    if (added == 2 && newValue.text[offset - 2] != '\r') return newValue;
     if (offset <= 0 || offset > newValue.text.length) return newValue;
 
     final inserted = newValue.text[offset - 1];
@@ -114,18 +122,32 @@ class WriteFormatter extends TextInputFormatter {
   required bool blankLine,
 }) {
   if (!enabled) return (text: newText, caret: caret);
-  if (newText.length != oldText.length + 1) return (text: newText, caret: caret);
-  var i = 0;
-  while (i < oldText.length && oldText.codeUnitAt(i) == newText.codeUnitAt(i)) {
-    i++;
+
+  // 求公共前后缀，插入段可能是 \n，也可能是 \r\n
+  var p = 0;
+  while (p < oldText.length && p < newText.length && oldText.codeUnitAt(p) == newText.codeUnitAt(p)) {
+    p++;
   }
-  if (i >= newText.length || newText.codeUnitAt(i) != 0x0A) {
+  var s = 0;
+  while (s < oldText.length - p &&
+      s < newText.length - p &&
+      oldText.codeUnitAt(oldText.length - 1 - s) ==
+          newText.codeUnitAt(newText.length - 1 - s)) {
+    s++;
+  }
+  final inserted = newText.substring(p, newText.length - s);
+  if (inserted.isEmpty) return (text: newText, caret: caret);
+  if (inserted.replaceAll('\r', '').replaceAll('\n', '').isNotEmpty) {
     return (text: newText, caret: caret);
   }
-  final pos = caret > 0 && caret <= newText.length ? caret : i + 1;
+  if (!inserted.contains('\n')) return (text: newText, caret: caret);
+
+  final pos = caret >= p && caret <= newText.length - s ? caret : p + inserted.length;
   final after = pos <= newText.length ? newText.substring(pos) : '';
-  if (after.startsWith('　　')) return (text: newText, caret: caret);
-  final indent = blankLine ? '\n　　' : '　　';
+  if (after.startsWith('　　') || after.startsWith(kParagraphIndent)) {
+    return (text: newText, caret: caret);
+  }
+  final indent = blankLine ? '\n$kParagraphIndent' : kParagraphIndent;
   return (
     text: '${newText.substring(0, pos)}$indent${newText.substring(pos)}',
     caret: pos + indent.length,

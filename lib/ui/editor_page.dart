@@ -2919,8 +2919,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     for (final l in lines) {
       final t = l.trim();
       if (t.isEmpty) continue;
-      if (!t.startsWith('　　')) changed++;
-      paragraphs.add('　　$t');
+      if (!t.startsWith(kParagraphIndent) && !t.startsWith('　　')) changed++;
+      paragraphs.add('$kParagraphIndent$t');
     }
     if (paragraphs.isEmpty) {
       toast(context, '正文是空的');
