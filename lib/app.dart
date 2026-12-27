@@ -4,8 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/theme.dart';
-import 'ui/common.dart';
-import 'ui/lock_page.dart';
 import 'data/repository.dart';
 import 'state/app_state.dart';
 import 'ui/settings_page.dart';
@@ -52,8 +50,6 @@ class InkwellApp extends StatelessWidget {
           GlobalCupertinoLocalizations.delegate,
         ],
         theme: buildAppTheme(),
-        // 锁定层必须挂在 Navigator 之上，否则进到编辑器路由后会被压在下面
-        builder: (context, child) => LockHost(child: child ?? const SizedBox.shrink()),
         home: const HomeShell(),
       ),
     );
@@ -95,8 +91,6 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final resumed = state == AppLifecycleState.resumed;
-    if (mounted) AppScope.read(context).setForeground(resumed);
     // 切后台 / 最小化时本机数据可能刚写过，顺手推一次
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       if (mounted) AppScope.read(context).autoSync();
@@ -117,17 +111,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     );
   }
 
-  DateTime? _seenUnlock;
-
   @override
   Widget build(BuildContext context) {
-    final state = AppScope.of(context);
-    if (state.lastUnlockAt != null && state.lastUnlockAt != _seenUnlock) {
-      _seenUnlock = state.lastUnlockAt;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) toast(context, '目标完成，已自动解锁');
-      });
-    }
     final wide = MediaQuery.sizeOf(context).width >= 900;
     if (wide) {
       return Scaffold(

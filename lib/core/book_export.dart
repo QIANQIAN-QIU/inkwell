@@ -1,14 +1,14 @@
-import 'dart:io';
+import 'dart:convert';
 
-import '../data/store.dart';
+import 'package:file_picker/file_picker.dart';
+
 import '../models/models.dart';
 import '../state/app_state.dart';
 import 'typing.dart';
 
-/// 导出全书 TXT。
-///
-/// 书架和作品页共用一份实现，避免两边导出格式慢慢长歪。
-Future<File> exportBookTxt(
+/// 导出全书 TXT，位置由用户在系统保存对话框里自选。
+/// 返回 null 表示用户取消。
+Future<Uri?> exportBookTxt(
   AppState state,
   Book book, {
   bool withSynopsis = true,
@@ -29,11 +29,13 @@ Future<File> exportBookTxt(
     }
   }
 
-  await Store.ensureDir('exports');
   final safeName = book.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-  final file = Store.file('exports/$safeName.txt');
-  await file.writeAsString(buf.toString(), flush: true);
-  return file;
+  return FilePicker.saveFile(
+    fileName: '$safeName.txt',
+    bytes: utf8.encode(buf.toString()),
+    mimeType: 'text/plain',
+    dialogTitle: '选择导出位置',
+  );
 }
 
 String _indentBody(String body) {

@@ -4,10 +4,15 @@ import 'package:flutter/material.dart';
 
 import '../app.dart';
 import '../core/theme.dart';
+import '../core/book_export.dart';
 import '../core/wordcount.dart';
 import '../data/store.dart';
 import '../models/models.dart';
 import '../state/app_state.dart';
+import 'ai_collab_tab.dart';
+import 'ai_export_tab.dart';
+import 'ai_revision_page.dart';
+import 'ai_tools_pages.dart';
 import 'book_info_dialog.dart';
 import 'book_tabs.dart';
 import 'common.dart';
@@ -20,7 +25,7 @@ class BookPage extends StatefulWidget {
 
   final String bookId;
 
-  /// 0 目录 / 1 大纲 / 2 人物 / 3 设定 / 4 随笔
+  /// 0 目录 / 1 大纲 / 2 人物 / 3 设定 / 4 随笔 / 5 标注修订 / 6 AI 助写 / 7 AI 协作
   final int initialTab;
 
   @override
@@ -29,7 +34,7 @@ class BookPage extends StatefulWidget {
 
 class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin {
   late final TabController _tabs =
-      TabController(length: 5, vsync: this, initialIndex: widget.initialTab.clamp(0, 4));
+      TabController(length: 8, vsync: this, initialIndex: widget.initialTab.clamp(0, 7));
 
   @override
   void dispose() {
@@ -50,6 +55,11 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
       appBar: AppBar(
         title: Text(book.title, overflow: TextOverflow.ellipsis),
         actions: [
+          IconButton(
+            tooltip: 'AI 协作',
+            icon: const Icon(Icons.auto_awesome_outlined, size: 20),
+            onPressed: () => _tabs.animateTo(7),
+          ),
           IconButton(
             tooltip: '在本书内搜索',
             icon: const Icon(Icons.search, size: 20),
@@ -82,6 +92,9 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
             Tab(text: '人物'),
             Tab(text: '设定'),
             Tab(text: '随笔'),
+            Tab(text: '标注修订'),
+            Tab(text: 'AI助写'),
+            Tab(text: 'AI协作'),
           ],
         ),
       ),
@@ -97,6 +110,9 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
                 CharactersTab(book: book),
                 WorldTab(book: book),
                 NotesTab(book: book),
+                AiRevisionTab(book: book),
+                AiExportTab(book: book),
+                AiCollabTab(book: book),
               ],
             ),
           ),
@@ -159,31 +175,19 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
     );
     if (ok != true) return;
 
-    final buf = StringBuffer();
-    buf.writeln(book.title);
-    if (withSynopsis && book.synopsis.isNotEmpty) buf.writeln('\n${book.synopsis}');
-    for (final v in book.volumes) {
-      if (blankBetween) buf.writeln();
-      if (withVolumes) buf.writeln('\n${v.title}');
-      for (final c in v.chapters) {
-        final body = await state.loadBody(book.id, c.id);
-        if (blankBetween) buf.writeln();
-        buf.writeln(c.title);
-        buf.writeln(_indentBody(body));
-      }
-    }
-
-    await Store.ensureDir('exports');
-    final safeName = book.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-    final file = Store.file('exports/$safeName.txt');
-    await file.writeAsString(buf.toString(), flush: true);
-
-    if (!context.mounted) return;
+    final uri = await exportBookTxt(
+      state,
+      book,
+      withSynopsis: withSynopsis,
+      withVolumes: withVolumes,
+      blankBetween: blankBetween,
+    );
+    if (!context.mounted || uri == null) return;
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('导出完成'),
-        content: SelectableText('文件已生成：\n${file.path}'),
+        content: SelectableText('文件已生成：\n$uri'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('好')),
         ],
@@ -191,12 +195,7 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
     );
   }
 
-  String _indentBody(String body) {
-    return body
-        .split('\n')
-        .map((l) => l.trim().isEmpty ? '' : '　　${l.trim()}')
-        .join('\n');
-  }
+
 
   void _bookMenu(BuildContext context, AppState state, Book book) {
     showModalBottomSheet(
@@ -270,7 +269,9 @@ class _BookPageState extends State<BookPage> with SingleTickerProviderStateMixin
   }
 
   Future<void> _editBookInfo(BuildContext context, AppState state, Book book) async {
-    final r = await showBookInfoDialog(context, book: book);
+    final r = await Navigator.of(context).push<BookInfoResult>(
+      MaterialPageRoute(builder: (_) => BookInfoPage(book: book)),
+    );
     if (r == null) return;
     await state.updateBook(
       book,
@@ -440,11 +441,28 @@ class _CatalogTabState extends State<_CatalogTab> {
       return EmptyState(
         icon: Icons.edit_document,
         title: '开始第一章',
-        description: '每一章单独存一个文件，写到几百万字也不会卡。',
-        action: FilledButton.icon(
-          onPressed: () => _newChapter(context, state, book, book.volumes.first.id),
-          icon: const Icon(Icons.add, size: 18),
-          label: const Text('新建章节'),
+        description: '可以自己新建章节直接写；也可以让 AI 按简介生成人物、设定和分章细纲，并自动创建章节。',
+        action: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            FilledButton.icon(
+              onPressed: () => _newChapter(context, state, book, book.volumes.first.id),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('新建章节'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final saved = await Navigator.of(context).push<bool>(
+                  MaterialPageRoute(builder: (_) => AiBookSetupPage(bookId: book.id)),
+                );
+                if (!context.mounted) return;
+                if (saved == true) toast(context, '已写入生成的资料和章节');
+              },
+              icon: const Icon(Icons.auto_awesome_outlined, size: 17),
+              label: const Text('用 AI 开书（自动建章 + 细纲）'),
+            ),
+          ],
         ),
       );
     }

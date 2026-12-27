@@ -10,10 +10,8 @@ import 'book_info_dialog.dart';
 import 'book_page.dart';
 import 'editor_page.dart';
 import 'import_page.dart';
-import 'materials_page.dart';
 import 'search_page.dart';
 import 'common.dart';
-import 'settings_page.dart';
 import 'trash_page.dart';
 
 class ShelfPage extends StatefulWidget {
@@ -199,29 +197,12 @@ class _ShelfPageState extends State<ShelfPage> {
             icon: Icon(_listMode ? Icons.grid_view : Icons.view_list_outlined, size: 20),
             visualDensity: VisualDensity.compact,
           ),
-        if (!compact)
-          IconButton(
-            tooltip: '写作素材',
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const MaterialsPage()),
-            ),
-            icon: const Icon(Icons.local_library_outlined, size: 21),
-            visualDensity: VisualDensity.compact,
-          ),
         IconButton(
           tooltip: '回收站',
           onPressed: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => const TrashPage()),
           ),
           icon: const Icon(Icons.delete_outline, size: 21),
-          visualDensity: VisualDensity.compact,
-        ),
-        IconButton(
-          tooltip: '同步与备份',
-          onPressed: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const SettingsPage()),
-          ),
-          icon: const Icon(Icons.cloud_download_outlined, size: 21),
           visualDensity: VisualDensity.compact,
         ),
         if (compact)
@@ -263,18 +244,6 @@ class _ShelfPageState extends State<ShelfPage> {
                 onTap: () {
                   Navigator.pop(ctx);
                   setState(() => _listMode = !_listMode);
-                },
-              ),
-              _moreTile(
-                ctx,
-                icon: Icons.local_library_outlined,
-                title: '写作素材',
-                subtitle: '诗词、成语、好词好句、人物与景物描写',
-                onTap: () {
-                  Navigator.pop(ctx);
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const MaterialsPage()),
-                  );
                 },
               ),
               _moreTile(
@@ -393,101 +362,78 @@ class _ShelfPageState extends State<ShelfPage> {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => BookPage(bookId: book.id)));
   }
 
-  /// 对齐原版的「编辑书籍」菜单：先说怎么开始写，再说管理和危险操作。
+  /// 对齐原版的「编辑书籍」弹层：两列图标网格，去掉征文入口。
   Future<void> _bookMenuSheet(BuildContext context, AppState state, Book book) async {
     final flat = state.flatChapters(book);
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: AppColors.paper,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              child: Text('编辑书籍',
-                  style: TextStyle(fontSize: 12.5, color: AppColors.inkSoft)),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.edit_outlined, size: 19),
-              title: const Text('开始码字'),
-              onTap: () {
-                Navigator.pop(ctx);
-                if (flat.isEmpty) {
-                  _openBook(context, book);
-                  return;
-                }
-                Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => EditorPage(bookId: book.id, chapterId: flat.first.id),
-                ));
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.format_list_bulleted, size: 19),
-              title: const Text('章节列表'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _openBook(context, book);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.info_outline, size: 19),
-              title: const Text('书籍信息'),
-              onTap: () async {
-                Navigator.pop(ctx);
-                await _editBookInfo(context, state, book);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.upload_outlined, size: 19),
-              title: const Text('导出本书'),
-              onTap: () async {
-                Navigator.pop(ctx);
-                final file = await exportBookTxt(state, book);
-                if (context.mounted) toast(context, '已导出：${file.path}');
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline, size: 19, color: AppColors.danger),
-              title: const Text('删除书籍', style: TextStyle(color: AppColors.danger)),
-              onTap: () async {
-                Navigator.pop(ctx);
-                final ok = await confirm(context,
-                    title: '删除《${book.title}》？',
-                    message: '会移进回收站，30 天内可以恢复。',
-                    confirm: '删除',
-                    danger: true);
-                if (ok) await state.deleteBook(book.id);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline, size: 19),
-              title: const Text('章节回收站'),
-              onTap: () {
-                Navigator.pop(ctx);
-                Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TrashPage()));
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.tag, size: 19),
-              title: const Text('添加标签'),
-              onTap: () async {
-                Navigator.pop(ctx);
-                await _editTags(context, state, book);
-              },
-            ),
-            const SizedBox(height: 4),
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-            const SizedBox(height: 4),
-          ],
-        ),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
+      builder: (ctx) {
+        void go(VoidCallback action) {
+          Navigator.pop(ctx);
+          action();
+        }
+
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 10),
+              const Text('编辑书籍', style: TextStyle(fontSize: 12.5, color: AppColors.inkSoft)),
+              const SizedBox(height: 8),
+              SheetGrid(
+                items: [
+                  SheetItem(Icons.edit_outlined, '开始码字', () => go(() {
+                        if (flat.isEmpty) {
+                          _openBook(context, book);
+                          return;
+                        }
+                        Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => EditorPage(bookId: book.id, chapterId: flat.first.id),
+                        ));
+                      })),
+                  SheetItem(Icons.format_list_bulleted, '章节列表', () => go(() => _openBook(context, book))),
+                  SheetItem(Icons.info_outline, '书籍信息',
+                      () => go(() => _editBookInfo(context, state, book))),
+                  SheetItem(Icons.upload_outlined, '导出本书', () => go(() async {
+                        final uri = await exportBookTxt(state, book);
+                        if (context.mounted && uri != null) toast(context, '已导出');
+                      })),
+                  SheetItem(Icons.delete_outline, '删除书籍', () => go(() async {
+                        final ok = await confirm(context,
+                            title: '删除《${book.title}》？',
+                            message: '会移进回收站，30 天内可以恢复。',
+                            confirm: '删除',
+                            danger: true);
+                        if (ok) await state.deleteBook(book.id);
+                      })),
+                  SheetItem(Icons.delete_outline, '章节回收站', () => go(() {
+                        Navigator.of(context)
+                            .push(MaterialPageRoute(builder: (_) => const TrashPage()));
+                      })),
+                  SheetItem(Icons.tag, '添加标签', () => go(() => _editTags(context, state, book))),
+                ],
+              ),
+              const SizedBox(height: 4),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消', style: TextStyle(fontSize: 15, color: AppColors.inkSoft)),
+              ),
+              const SizedBox(height: 6),
+            ],
+          ),
+        );
+      },
     );
   }
 
   Future<void> _editBookInfo(BuildContext context, AppState state, Book book) async {
-    final r = await showBookInfoDialog(context, book: book);
+    final r = await Navigator.of(context).push<BookInfoResult>(
+      MaterialPageRoute(builder: (_) => BookInfoPage(book: book)),
+    );
     if (r == null) return;
     await state.updateBook(
       book,
@@ -534,7 +480,9 @@ class _ShelfPageState extends State<ShelfPage> {
 
   Future<void> _createBook(BuildContext context) async {
     final state = AppScope.read(context);
-    final result = await showBookInfoDialog(context);
+    final result = await Navigator.of(context).push<BookInfoResult>(
+      MaterialPageRoute(builder: (_) => const BookInfoPage()),
+    );
     if (result == null) return;
     final book = state.createBook(
       title: result.title,

@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 
 import 'package:flutter/material.dart';
 
@@ -11,9 +11,7 @@ import '../state/app_state.dart';
 import 'common.dart';
 
 /// 导入 TXT：按章节标题自动拆分，导进指定卷。
-///
-/// 刻意不引第三方选文件插件：桌面端直接给路径，移动端粘贴正文，
-/// 两条路都能走通，包体也不用为「选个文件」多背一个平台实现。
+/// Windows / 安卓统一用系统文件选择器，不需要手填路径。
 class ImportPage extends StatefulWidget {
   const ImportPage({super.key, required this.book});
 
@@ -24,8 +22,9 @@ class ImportPage extends StatefulWidget {
 }
 
 class _ImportPageState extends State<ImportPage> {
-  final _pathCtrl = TextEditingController();
   final _pasteCtrl = TextEditingController();
+  PlatformFile? _pickedFile;
+  String? get _pickedName => _pickedFile?.name;
   List<ImportedChapter> _chapters = const [];
   String _source = '';
   String? _error;
@@ -34,15 +33,27 @@ class _ImportPageState extends State<ImportPage> {
 
   @override
   void dispose() {
-    _pathCtrl.dispose();
     _pasteCtrl.dispose();
     super.dispose();
   }
 
+  Future<void> _pickFile() async {
+    final f = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const ['txt'],
+      dialogTitle: '选择 TXT 文件',
+    );
+    if (f == null || !mounted) return;
+    setState(() {
+      _pickedFile = f;
+      _error = null;
+    });
+  }
+
   Future<void> _readFile() async {
-    final path = _pathCtrl.text.trim();
-    if (path.isEmpty) {
-      setState(() => _error = '先填写 TXT 文件的完整路径');
+    final picked = _pickedFile;
+    if (picked == null) {
+      setState(() => _error = '先选择一个 TXT 文件');
       return;
     }
     setState(() {
@@ -50,18 +61,14 @@ class _ImportPageState extends State<ImportPage> {
       _error = null;
     });
     try {
-      final f = File(path);
-      if (!await f.exists()) {
-        setState(() => _error = '找不到这个文件：$path');
-        return;
-      }
-      final bytes = await f.readAsBytes();
+      final bytes = await picked.readAsBytes();
       final text = _decode(bytes);
       if (text == null) {
-        setState(() => _error = '这个文件不是 UTF-8 编码。请用记事本「另存为」并选择 UTF-8 后再导入。');
+        setState(() =>
+            _error = '这个文件不是 UTF-8 编码。请用记事本另存为 UTF-8 后再导入。');
         return;
       }
-      _apply(text, '文件 ${path.split(Platform.pathSeparator).last}');
+      _apply(text, '文件 ${picked.name}');
     } catch (e) {
       setState(() => _error = '读取失败：$e');
     } finally {
@@ -151,20 +158,41 @@ class _ImportPageState extends State<ImportPage> {
             title: '从文件读取',
             child: Column(
               children: [
-                TextField(
-                  controller: _pathCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'TXT 文件路径',
-                    hintText: r'D:\书稿\旧书.txt',
-                    isDense: true,
+                InkWell(
+                  onTap: _busy ? null : _pickFile,
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.line),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.folder_open_outlined, size: 20, color: AppColors.accent),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _pickedName ?? '点击选择 TXT 文件',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: _pickedName == null ? AppColors.inkSoft : AppColors.ink,
+                            ),
+                          ),
+                        ),
+                        if (_pickedName != null)
+                          const Icon(Icons.check, size: 16, color: AppColors.accent),
+                      ],
+                    ),
                   ),
-                  style: const TextStyle(fontSize: 12.5),
                 ),
                 const SizedBox(height: 6),
                 const Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    '只支持 UTF-8 编码；GBK 请先用记事本另存为 UTF-8。',
+                    'Windows 与安卓均从系统选择器挑选；只支持 UTF-8，GBK 请先用记事本另存为 UTF-8。',
                     style: TextStyle(fontSize: 10.5, color: AppColors.inkSoft),
                   ),
                 ),
@@ -192,7 +220,7 @@ class _ImportPageState extends State<ImportPage> {
                 TextField(
                   controller: _pasteCtrl,
                   minLines: 4,
-                  maxLines: 8,
+                  maxLines: null,
                   decoration: const InputDecoration(
                     hintText: '把整本书粘到这里……',
                     border: OutlineInputBorder(),

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -168,7 +169,7 @@ class Repository {
 
   // ---------- 章节历史（本机时光机） ----------
 
-  static const historyMaxVersions = 20;
+  static const historyMaxVersions = 30;
   static const historyMinInterval = Duration(minutes: 3);
 
   static String _historyDir(String bookId, String chapterId) =>
@@ -177,7 +178,7 @@ class Repository {
   /// 按间隔留快照。
   ///
   /// 不在每次保存时都写：正文 900ms 就落一次盘，逐次留档会把磁盘打满，
-  /// 也会让「历史」变成一堆只差几个字的版本。默认 3 分钟一份、每章 20 份。
+  /// 也会让「历史」变成一堆只差几个字的版本。默认 3 分钟一份、每章最多 30 份。
   static Future<void> saveHistoryIfNeeded(
     String bookId,
     String chapterId,
@@ -307,11 +308,16 @@ class Repository {
     return newest;
   }
 
-  /// 覆盖式还原：先给本机留一份 before-sync 备份，再按快照重写。
+  /// 合并式同步：把快照当成"对方带来的书"，与本机书库取并集。
   ///
-  /// 远端是权威版本，所以快照里没有的书目录会被清掉 —— 这正是
-  /// 「在另一台设备上删了书，同步后这边也消失」的预期行为。
-  /// 万一删错，本机还有 before-sync 备份可以回滚。
+  /// 语义（下载 / 上传两侧共用同一份 apply，所以双向一致）：
+  /// - 快照里没有的书：本机原样保留，绝不删除；
+  /// - 两边都有的书（按 id）：以快照为准更新——这正是"只更改重复的书"；
+  /// - 快照独有的书：新增到本机。
+  ///
+  /// 关键在 library.json 不能整包覆盖：它是所有书的索引，
+  /// 直接写回去会让本机独有的书"目录还在、书库里消失"。所以按 id 合并。
+  /// 动手前留一份 before-sync 备份，万一合并不满意还能回滚。
   static Future<void> applySync(Uint8List bytes) async {
     final entries = ZipUtil.unpack(bytes);
     if (entries.isEmpty) throw const FormatException('云端快照为空');
@@ -320,31 +326,65 @@ class Repository {
     }
     await createBackup(tag: 'before-sync');
 
-    final keepBooks = <String>{};
-    for (final key in entries.keys) {
-      if (key.startsWith('books/')) {
-        final parts = key.split('/');
-        if (parts.length >= 2) keepBooks.add(parts[1]);
-      }
-    }
+    // 1) 合并书库索引：本机 + 快照按书 id 取并集，快照覆盖同 id 的书。
+    await _mergeLibraryIndex(entries['library.json']!);
 
-    final booksDir = Store.dir('books');
-    if (await booksDir.exists()) {
-      await for (final e in booksDir.list()) {
-        if (e is! Directory) continue;
-        final id = e.path.split(Platform.pathSeparator).last;
-        if (!keepBooks.contains(id)) {
-          await Store.deleteDir('books/$id');
-        }
-      }
-    }
-
+    // 2) 写入快照带来的全部文件：重复的书被覆盖更新，新的书被加入。
+    //    本机独有的书目录不碰，所以不会消失。
     for (final e in entries.entries) {
       final path = e.key.replaceAll('..', '').replaceAll('\\', '/');
       if (path.isEmpty) continue;
       if (!isSyncedPath(path)) continue; // 防御：绝不写入凭据类文件
+      if (path == _libraryFile) continue; // library.json 已在第 1 步合并
       await Store.writeBytes(path, e.value);
     }
+  }
+
+  /// 把快照里的 library.json 与本机现有索引按书 id 合并。
+  /// 快照里的书覆盖同 id 的本地书（更新重复的书），本地独有的书保留。
+  static Future<void> _mergeLibraryIndex(List<int> incomingBytes) async {
+    List<dynamic> parseBooks(Map<String, dynamic>? j) {
+      if (j == null) return const [];
+      final v = j['books'];
+      return v is List ? v : const [];
+    }
+
+    Map<String, dynamic>? localJson;
+    final localRaw = await Store.readText(_libraryFile);
+    if (localRaw != null && localRaw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(localRaw);
+        if (decoded is Map) localJson = decoded.cast<String, dynamic>();
+      } catch (_) {}
+    }
+    final incoming = jsonDecode(utf8.decode(incomingBytes));
+    final incomingJson = incoming is Map ? incoming.cast<String, dynamic>() : <String, dynamic>{};
+
+    // id -> 书；先放本机，再用快照覆盖，得到并集且快照优先。
+    final merged = <String, dynamic>{};
+    for (final item in parseBooks(localJson)) {
+      if (item is! Map) continue;
+      final id = item['id']?.toString();
+      if (id != null && id.isNotEmpty) merged[id] = item;
+    }
+    for (final item in parseBooks(incomingJson)) {
+      if (item is! Map) continue;
+      final id = item['id']?.toString();
+      if (id != null && id.isNotEmpty) merged[id] = item;
+    }
+
+    final books = merged.values.toList()
+      ..sort((a, b) {
+        final ta = (a is Map ? a['updatedAt'] : null)?.toString() ?? '';
+        final tb = (b is Map ? b['updatedAt'] : null)?.toString() ?? '';
+        return tb.compareTo(ta);
+      });
+    await Store.writeJson(_libraryFile, {
+      'version': (incomingJson['version'] is num)
+          ? (incomingJson['version'] as num).toInt()
+          : 1,
+      'books': books,
+    });
   }
 
   /// 从本机备份文件回滚。与同步的差别是：备份里可能包含凭据，

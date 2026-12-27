@@ -164,7 +164,7 @@ void main() {
     expect(await Store.readChapter('b1', 'c1'), contains('雪是在子时'));
   });
 
-  test('远端删掉的书，同步后本机也不再有（且能回滚）', () async {
+  test('合并语义：远端没有的书，本机仍保留（不删书）', () async {
     await seedLocal();
     // 本机再加一本，然后上传
     final second = Book(id: 'b2', title: '长夜将尽');
@@ -177,7 +177,7 @@ void main() {
       meta: SyncMeta(deviceId: 'dev-a', deviceName: 't', at: DateTime.now(), books: 2),
     );
 
-    // 远端：删掉 b2 后重新打包上传
+    // 远端：删掉 b2 后重新打包上传（远端快照只有 b1）
     await Repository.saveBooks([buildBook()]);
     await Store.deleteDir('books/b2');
     await svc.push(
@@ -185,15 +185,44 @@ void main() {
       meta: SyncMeta(deviceId: 'dev-a', deviceName: 't', at: DateTime.now(), books: 1),
     );
 
-    // 本机被「另一台设备」加回 b2，再拉取，应以远端为准
+    // 本机仍留有 b2，再拉取远端快照：b2 不该被删掉
     await Repository.saveBooks([buildBook(), second]);
     await Store.writeChapter('b2', 'c2', '灯塔');
     final down = await svc.pull(cfg());
     expect(down.ok, isTrue, reason: down.message);
 
     final books = await Repository.loadBooks();
-    expect(books.map((b) => b.id), ['b1']);
-    expect(await Store.dir('books/b2').exists(), isFalse);
+    expect(books.map((b) => b.id), containsAll(['b1', 'b2']));
+    expect(await Store.dir('books/b2').exists(), isTrue);
+    expect(await Store.readChapter('b2', 'c2'), '灯塔');
+  });
+
+  test('合并语义：两边都有的书以快照为准更新，本机独有的正文不被覆盖', () async {
+    await seedLocal();
+    final svc = WebDavSyncService(pack: Repository.packForSync, apply: Repository.applySync);
+
+    // 远端快照：b1 的正文是"远端版"
+    await Store.writeChapter('b1', 'c1', '远端版正文');
+    await svc.push(
+      cfg(),
+      meta: SyncMeta(deviceId: 'remote', deviceName: 'r', at: DateTime.now(), books: 1),
+    );
+
+    // 本机把 b1 正文改成本地版，并另加一本 b3
+    await Store.writeChapter('b1', 'c1', '本机版正文');
+    final third = Book(id: 'b3', title: '只在本地');
+    await Repository.saveBooks([buildBook(), third]);
+    await Store.writeChapter('b3', 'c3', '本机独有');
+
+    final down = await svc.pull(cfg());
+    expect(down.ok, isTrue, reason: down.message);
+
+    // 重复的书 b1：被快照更新
+    expect(await Store.readChapter('b1', 'c1'), '远端版正文');
+    // 本机独有的书 b3：还在，正文没被碰
+    final books = await Repository.loadBooks();
+    expect(books.map((b) => b.id), containsAll(['b1', 'b3']));
+    expect(await Store.readChapter('b3', 'c3'), '本机独有');
   });
 
   test('push 传的是真实 zip，不是空壳', () async {

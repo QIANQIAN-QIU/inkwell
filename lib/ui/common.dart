@@ -306,12 +306,65 @@ Future<bool> confirm(
   String? message,
   String confirm = '确定',
   bool danger = false,
+  String? preview,
+  String previewLabel = '查看正文预览',
 }) async {
+  final hasPreview = preview != null && preview.trim().isNotEmpty;
   final r = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
       title: Text(title),
-      content: message == null ? null : Text(message),
+      content: (message == null && !hasPreview)
+          ? null
+          : ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (message != null) Text(message),
+                    if (hasPreview) ...[
+                      if (message != null) const SizedBox(height: 8),
+                      Theme(
+                        data: Theme.of(ctx).copyWith(dividerColor: Colors.transparent),
+                        child: ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          childrenPadding: const EdgeInsets.only(bottom: 4),
+                          dense: true,
+                          title: Text(
+                            previewLabel,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.accent,
+                            ),
+                          ),
+                          children: [
+                            Container(
+                              width: double.infinity,
+                              constraints: const BoxConstraints(maxHeight: 260),
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: AppColors.paper,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: AppColors.line, width: 0.7),
+                              ),
+                              child: SingleChildScrollView(
+                                child: SelectableText(
+                                  preview,
+                                  style: const TextStyle(fontSize: 12.5, height: 1.7),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(ctx, false),
@@ -470,6 +523,71 @@ class PageWidth extends StatelessWidget {
           child: SizedBox(width: maxWidth, child: child),
         );
       },
+    );
+  }
+}
+
+/// 底部弹层里的一格：图标 + 文字。
+class SheetItem {
+  const SheetItem(this.icon, this.label, this.onTap);
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+}
+
+/// 两列图标网格，对齐原版「更多 / 编辑书籍」弹层的排版。
+class SheetGrid extends StatelessWidget {
+  const SheetGrid({super.key, required this.items, this.cellHeight = 54});
+
+  final List<SheetItem> items;
+  final double cellHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[];
+    for (var i = 0; i < items.length; i += 2) {
+      if (i > 0) {
+        rows.add(const Divider(height: 0.7, thickness: 0.7, color: AppColors.line));
+      }
+      rows.add(
+        SizedBox(
+          height: cellHeight,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: _cell(items[i])),
+              Container(width: 0.7, color: AppColors.line),
+              Expanded(
+                child: i + 1 < items.length ? _cell(items[i + 1]) : const SizedBox(),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Column(children: rows);
+  }
+
+  Widget _cell(SheetItem item) {
+    return InkWell(
+      onTap: item.onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          children: [
+            Icon(item.icon, size: 19, color: AppColors.ink),
+            const SizedBox(width: 9),
+            Flexible(
+              child: Text(
+                item.label,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 14, color: AppColors.ink, height: 1.25),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

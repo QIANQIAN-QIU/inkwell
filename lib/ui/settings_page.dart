@@ -3,12 +3,15 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../app.dart';
+import '../core/ai_client.dart';
+import '../core/app_version.dart';
 import '../core/theme.dart';
+import '../core/fonts.dart';
 import '../data/store.dart';
+import '../data/lan_sync.dart';
 import '../data/sync_service.dart';
 import '../state/app_state.dart';
 import 'common.dart';
-import 'lock_page.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, this.section});
@@ -62,16 +65,16 @@ class _SettingsPageState extends State<SettingsPage> {
                 onTap: () => _pickTheme(state),
               ),
               _tile(
-                icon: Icons.format_size,
-                title: '正文字号',
-                value: '${state.prefs.fontSize.round()}',
-                onTap: () => _pickFontSize(state),
+                icon: Icons.format_list_numbered,
+                title: '章节分组',
+                value: '每 ${state.prefs.chapterGroupSize} 章一组',
+                onTap: () => _pickChapterGroupSize(state),
               ),
               _tile(
-                icon: Icons.format_line_spacing,
-                title: '行距',
-                value: state.prefs.lineHeight.toStringAsFixed(1),
-                onTap: () => _pickLineHeight(state),
+                icon: Icons.history,
+                title: '历史版本保留',
+                value: '每章最多 ${state.prefs.historyMaxVersions} 份',
+                onTap: () => _pickHistoryVersions(state),
               ),
               _tile(
                 icon: Icons.font_download_outlined,
@@ -80,10 +83,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 onTap: () => _pickFont(state),
               ),
               _switch(
-                title: '打字机模式',
-                subtitle: '输入时光标所在行保持在屏幕中部',
-                value: state.prefs.typewriter,
-                onChanged: (v) => state.updatePrefs((p) => p.typewriter = v),
+                title: '打开章节跳到文末',
+                subtitle: '每次写作从上一次停下的地方开始',
+                value: state.prefs.jumpToLastPosition,
+                onChanged: (v) =>
+                    state.updatePrefs((p) => p.jumpToLastPosition = v),
               ),
               _switch(
                 title: '标点计入字数',
@@ -93,18 +97,6 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ]),
             if (widget.section == 'typeset') _block('', [
-              _switch(
-                title: '段首自动缩进',
-                subtitle: '回车换段时自动补四个空格',
-                value: state.prefs.autoIndent,
-                onChanged: (v) => state.updatePrefs((p) => p.autoIndent = v),
-              ),
-              _switch(
-                title: '段间空一行',
-                subtitle: '回车另起一段时中间留一空行',
-                value: state.prefs.blankLineBetweenParagraphs,
-                onChanged: (v) => state.updatePrefs((p) => p.blankLineBetweenParagraphs = v),
-              ),
               _switch(
                 title: '自动配对标点',
                 subtitle: '键入 “ （ 《 时自动补右半边',
@@ -140,22 +132,12 @@ class _SettingsPageState extends State<SettingsPage> {
                 onTap: () => _pickSensitiveMode(state),
               ),
               _tile(
-                icon: Icons.timer_outlined,
-                title: '番茄钟',
-                value: state.pomodoro.running
-                    ? '${state.pomodoro.resting ? '休息' : '专注'}中 · ${state.pomodoro.clock}'
-                    : '${state.pomodoro.workMinutes} 分钟专注 / ${state.pomodoro.restMinutes} 分钟休息',
-                onTap: () => showPomodoroSheet(context),
-              ),
-              _tile(
-                icon: Icons.lock_outline,
-                title: '强制锁定',
-                value: state.lockActive
-                    ? '锁定中 · ${state.writerLock.summary}'
-                    : '字数 / 时间 / 混合 / 随机',
-                onTap: state.lockActive
-                    ? () => toast(context, '目标完成前无法修改，长按锁屏上的按钮可放弃')
-                    : () => showLockDialog(context),
+                icon: Icons.smart_toy_outlined,
+                title: 'AI 接口（可选）',
+                value: (state.prefs.aiBaseUrl.trim().isEmpty || state.prefs.aiModel.trim().isEmpty)
+                    ? '未配置 · 仍可手动复制粘贴协作'
+                    : '${state.prefs.aiModel.trim()} · ${state.prefs.aiBaseUrl.trim()}',
+                onTap: () => _editAiConfig(state),
               ),
             ]),
             if (widget.section == 'data') _block('', [
@@ -200,8 +182,20 @@ class _SettingsPageState extends State<SettingsPage> {
               _tile(
                 icon: Icons.info_outline,
                 title: '版本',
-                value: '1.0.0',
-                onTap: () {},
+                value: appVersionLabel,
+                onTap: () => showDialog<void>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('版本信息'),
+                    content: Text(
+                      '墨匣 $appVersion\n构建号：$appBuild',
+                      style: const TextStyle(fontSize: 13, height: 1.7),
+                    ),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('好')),
+                    ],
+                  ),
+                ),
               ),
               const Padding(
                 padding: EdgeInsets.fromLTRB(16, 8, 16, 16),
@@ -246,7 +240,7 @@ class _SettingsPageState extends State<SettingsPage> {
               _entry(
                 icon: Icons.format_line_spacing,
                 title: '排版与码字',
-                subtitle: '段首缩进、标点、网格、敏感词、番茄钟与锁定',
+                subtitle: '标点、网格、敏感词与排版',
                 section: 'typeset',
               ),
               _entry(
@@ -446,32 +440,267 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  void _pickFontSize(AppState state) {
-    showModalBottomSheet(
+  void _pickHistoryVersions(AppState state) {
+    final ctrl = TextEditingController(
+      text: '${state.prefs.historyMaxVersions}',
+    );
+    showDialog<int>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [14, 16, 18, 20, 22, 24, 28]
-              .map((s) => ListTile(
-                    title: Text('$s 号', style: const TextStyle(fontSize: 13.5)),
-                    trailing: state.prefs.fontSize.round() == s
-                        ? const Icon(Icons.check, size: 18, color: AppColors.accent)
-                        : null,
-                    onTap: () {
-                      state.updatePrefs((x) => x.fontSize = s.toDouble());
-                      Navigator.pop(ctx);
-                    },
-                  ))
-              .toList(),
+      builder: (ctx) => AlertDialog(
+        title: const Text('历史版本保留份数'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: '每章最多保留（1~9999）',
+            isDense: true,
+          ),
         ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(
+            onPressed: () {
+              final n = int.tryParse(ctrl.text.trim());
+              if (n == null || n < 1 || n > 9999) {
+                toast(ctx, '请输入 1~9999 之间的数字');
+                return;
+              }
+              Navigator.pop(ctx, n);
+            },
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    ).then((v) {
+      if (v != null) state.updatePrefs((p) => p.historyMaxVersions = v);
+    });
+  }
+
+  Future<void> _editAiConfig(AppState state) async {
+    final base = TextEditingController(text: state.prefs.aiBaseUrl);
+    final key = TextEditingController(text: state.prefs.aiApiKey);
+    final model = TextEditingController(text: state.prefs.aiModel);
+    String status = '';
+    var testing = false;
+    var okStatus = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          Future<void> runTest() async {
+            if (testing) return;
+            final b = base.text.trim();
+            final m = model.text.trim();
+            if (b.isEmpty || m.isEmpty) {
+              setDlg(() {
+                status = '先填接口地址和模型名';
+                okStatus = false;
+              });
+              return;
+            }
+            setDlg(() {
+              testing = true;
+              status = '正在连接…';
+              okStatus = false;
+            });
+            try {
+              final out = await AiClient.chat(
+                baseUrl: b,
+                apiKey: key.text.trim(),
+                model: m,
+                prompt: '只回复两个字：正常',
+                timeoutSeconds: 30,
+              );
+              if (!ctx.mounted) return;
+              final brief = out.trim().replaceAll(RegExp(r'\s+'), ' ');
+              setDlg(() {
+                testing = false;
+                okStatus = true;
+                status = '连接成功：${brief.length > 30 ? '${brief.substring(0, 30)}…' : brief}';
+              });
+            } on AiClientException catch (e) {
+              if (!ctx.mounted) return;
+              setDlg(() {
+                testing = false;
+                okStatus = false;
+                status = '连接失败：${e.message}';
+              });
+            } catch (e) {
+              if (!ctx.mounted) return;
+              setDlg(() {
+                testing = false;
+                okStatus = false;
+                status = '连接失败：$e';
+              });
+            }
+          }
+
+          return AlertDialog(
+            title: const Text('AI 接口（可选）'),
+            content: SizedBox(
+              width: 460,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '只支持 OpenAI 兼容的 chat/completions 接口。不填也能用：AI 协作页复制/导出提示词，'
+                      '再把返回 JSON 粘回来即可。密钥只保存在本机 prefs.json。',
+                      style: TextStyle(fontSize: 11.5, color: AppColors.inkSoft, height: 1.6),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text('常用预设（点了自动填地址和模型，密钥另填）：',
+                        style: TextStyle(fontSize: 11, color: AppColors.inkSoft)),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final p in const [
+                          ('DeepSeek', 'https://api.deepseek.com/v1', 'deepseek-chat'),
+                          ('通义千问', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus'),
+                          ('本机 Ollama', 'http://127.0.0.1:11434/v1', 'llama3.1'),
+                        ])
+                          ActionChip(
+                            label: Text(p.$1, style: const TextStyle(fontSize: 11.5)),
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            onPressed: testing
+                                ? null
+                                : () {
+                                    base.text = p.$2;
+                                    model.text = p.$3;
+                                    setDlg(() {});
+                                  },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: base,
+                      decoration: const InputDecoration(
+                        labelText: '接口地址（Base URL / v1）',
+                        hintText: 'https://api.deepseek.com/v1',
+                        isDense: true,
+                      ),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: key,
+                      decoration: const InputDecoration(
+                        labelText: 'API Key（本机模型可留空）',
+                        isDense: true,
+                      ),
+                      obscureText: true,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: model,
+                      decoration: const InputDecoration(
+                        labelText: '模型名',
+                        hintText: '如 deepseek-chat / qwen-plus / llama3.1',
+                        isDense: true,
+                      ),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: testing ? null : runTest,
+                          icon: testing
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.wifi_tethering_outlined, size: 17),
+                          label: Text(testing ? '测试中…' : '测试连接',
+                              style: const TextStyle(fontSize: 12.5)),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            status.isEmpty ? '保存前可以先测一下通不通' : status,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              height: 1.5,
+                              color: status.isEmpty
+                                  ? AppColors.inkSoft
+                                  : (okStatus
+                                      ? AppColors.accent
+                                      : (status.startsWith('正在连接') ? AppColors.inkSoft : AppColors.danger)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+              TextButton(
+                onPressed: () {
+                  base.text = '';
+                  key.text = '';
+                  model.text = '';
+                  setDlg(() {});
+                },
+                child: const Text('清空'),
+              ),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('保存')),
+            ],
+          );
+        },
       ),
     );
+    if (ok == true) {
+      await state.updatePrefs((p) {
+        p.aiBaseUrl = base.text.trim();
+        p.aiApiKey = key.text.trim();
+        p.aiModel = model.text.trim();
+      });
+      if (mounted) toast(context, '已保存 AI 接口配置');
+    }
+  }
+
+  void _pickChapterGroupSize(AppState state) {
+    showDialog<int>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('每多少章为一组'),
+        children: [
+          for (final n in const [10, 20, 30, 50, 100, 200])
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, n),
+              child: Row(
+                children: [
+                  Expanded(child: Text('$n 章')),
+                  if (state.prefs.chapterGroupSize == n)
+                    const Icon(Icons.check, size: 18, color: AppColors.accent),
+                ],
+              ),
+            ),
+        ],
+      ),
+    ).then((v) {
+      if (v != null) state.updatePrefs((p) => p.chapterGroupSize = v);
+    });
   }
 
   String _fontLabel(AppState state) {
     final f = state.prefs.fontFamily;
     if (f.isEmpty || f == 'PuHuiTi') return '阿里普惠体（内置）';
+    final builtIn = builtInFontLabel(f);
+    if (builtIn.isNotEmpty) return builtIn;
     for (final e in state.prefs.importedFonts) {
       if (e['family'] == f) return '${e['name']}（已导入）';
     }
@@ -498,6 +727,15 @@ class _SettingsPageState extends State<SettingsPage> {
                   : null,
               onTap: () => Navigator.pop(ctx, 'PuHuiTi'),
             ),
+            for (final f in kBuiltInFonts.skip(1))
+              ListTile(
+                title: Text(f.$1,
+                    style: TextStyle(fontSize: 14, fontFamily: resolveFontFamily(f.$2))),
+                trailing: state.prefs.fontFamily == f.$2
+                    ? const Icon(Icons.check, size: 18, color: AppColors.accent)
+                    : null,
+                onTap: () => Navigator.pop(ctx, f.$2),
+              ),
             for (final f in state.prefs.importedFonts)
               ListTile(
                 title: Text('${f['name']}',
@@ -529,29 +767,6 @@ class _SettingsPageState extends State<SettingsPage> {
       return;
     }
     await state.updatePrefs((p) => p.fontFamily = pick);
-  }
-
-  void _pickLineHeight(AppState state) {
-    showModalBottomSheet(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [1.5, 1.7, 1.9, 2.1, 2.4]
-              .map((s) => ListTile(
-                    title: Text('行距 $s', style: const TextStyle(fontSize: 13.5)),
-                    trailing: state.prefs.lineHeight == s
-                        ? const Icon(Icons.check, size: 18, color: AppColors.accent)
-                        : null,
-                    onTap: () {
-                      state.updatePrefs((x) => x.lineHeight = s);
-                      Navigator.pop(ctx);
-                    },
-                  ))
-              .toList(),
-        ),
-      ),
-    );
   }
 
   Future<void> _showBackups() async {
@@ -612,6 +827,227 @@ class _SettingsPageState extends State<SettingsPage> {
 }
 
 // ---------------- 同步 ----------------
+
+/// 局域网直连面板：双端都能开服务，也都能连别人。
+class _LanSyncPanel extends StatefulWidget {
+  const _LanSyncPanel({required this.onChanged});
+
+  final VoidCallback onChanged;
+
+  @override
+  State<_LanSyncPanel> createState() => _LanSyncPanelState();
+}
+
+class _LanSyncPanelState extends State<_LanSyncPanel> {
+  late final TextEditingController _url;
+  List<String> _ips = [];
+  bool _starting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _url = TextEditingController(text: AppScope.read(context).sync.url);
+    _loadIps();
+  }
+
+  @override
+  void dispose() {
+    _url.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadIps() async {
+    final ips = await LanSyncServer.localIps();
+    if (mounted) setState(() => _ips = ips);
+  }
+
+  Future<void> _toggleServer() async {
+    final state = AppScope.read(context);
+    if (state.lanServerRunning) {
+      await state.stopLanServer();
+      if (mounted) toast(context, '已关闭本机同步服务');
+    } else {
+      setState(() => _starting = true);
+      await state.startLanServer();
+      if (mounted) setState(() => _starting = false);
+      if (mounted) toast(context, '同步服务已开启，把下面的地址告诉另一台设备');
+    }
+    widget.onChanged();
+  }
+
+  Future<void> _saveUrl() async {
+    final state = AppScope.read(context);
+    state.sync.url = _url.text.trim();
+    await state.saveSyncConfig(state.sync);
+  }
+
+  Future<void> _run(Future<void> Function(AppState) action) async {
+    final state = AppScope.read(context);
+    if (state.syncing) return;
+    await _saveUrl();
+    await action(state);
+    if (!mounted) return;
+    setState(() {});
+    widget.onChanged();
+  }
+
+  /// 上传 = 把本机快照合并进对方设备，并显示真实上传大小。
+  Future<void> _push() async {
+    await _run((s) async {
+      final r = await s.syncPush();
+      if (mounted) toast(context, r.message);
+    });
+  }
+
+  /// 下载 = 把对方快照合并进本机：两边独有的书都保留，
+  /// 同名的书以对方为准更新。动手前先备份，不满意可回滚。
+  Future<void> _pull() async {
+    final ok = await confirm(
+      context,
+      title: '合并对方数据到本机？',
+      message: '两边独有的书都会保留，同名（重复）的书以对方版本为准更新。\n'
+          '本机数据会先自动备份一份，可从「设置 → 数据 → 从备份恢复」找回。',
+      confirm: '合并下载',
+    );
+    if (!ok) return;
+    await _run((s) async {
+      final r = await s.syncPull();
+      if (mounted) toast(context, r.message);
+    });
+  }
+
+  /// 智能同步：先确认再执行。合并语义下不会删书。
+  Future<void> _smartSync() async {
+    final ok = await confirm(
+      context,
+      title: '开始智能同步？',
+      message: '自动判断上传或下载。同步采用合并方式：两边独有的书都保留，'
+          '同名的书以对方版本为准更新，不会删书。',
+      confirm: '继续',
+    );
+    if (!ok) return;
+    await _run((s) => s.syncSmart());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    final c = state.sync;
+    final running = state.lanServerRunning;
+    final port = state.lanServer?.boundPort ?? 8765;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.line, width: 0.7),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.wifi_tethering, size: 17, color: AppColors.accent),
+              const SizedBox(width: 6),
+              const Text('局域网直连',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              const Spacer(),
+              OutlinedButton.icon(
+                onPressed: _starting ? null : _toggleServer,
+                icon: Icon(running ? Icons.stop_circle_outlined : Icons.play_arrow_rounded,
+                    size: 16),
+                label: Text(running ? '关闭服务' : '开启服务',
+                    style: const TextStyle(fontSize: 12)),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            running
+                ? '服务已开启，另一台设备填下面任一地址（端口 $port）：\n${_ips.map((ip) => 'http://$ip:$port').join('\n')}'
+                : '在任意一台设备上开启服务，另一台填它的地址即可同步。手机/平板都支持开服务。',
+            style: const TextStyle(fontSize: 11, height: 1.6, color: AppColors.inkSoft),
+          ),
+          if (Platform.isAndroid)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                '安卓开服务时请保持墨匣在前台；切后台久了系统可能限制网络导致服务中断。',
+                style: TextStyle(fontSize: 10.5, height: 1.5, color: AppColors.inkSoft),
+              ),
+            )
+          else
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                'Windows 开服务后可长期后台运行，适合作同步中心。',
+                style: TextStyle(fontSize: 10.5, height: 1.5, color: AppColors.inkSoft),
+              ),
+            ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _url,
+            onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(
+              labelText: '对方服务器地址',
+              hintText: 'http://192.168.1.5:8765',
+              isDense: true,
+            ),
+            style: const TextStyle(fontSize: 12.5),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => _run((s) => s.testSync()),
+                  icon: const Icon(Icons.wifi_tethering_outlined, size: 15),
+                  label: const Text('测试', style: TextStyle(fontSize: 11.5)),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _push,
+                  icon: const Icon(Icons.upload_outlined, size: 15),
+                  label: const Text('上传', style: TextStyle(fontSize: 11.5)),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _pull,
+                  icon: const Icon(Icons.download_outlined, size: 15),
+                  label: const Text('下载', style: TextStyle(fontSize: 11.5)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              onPressed: _smartSync,
+              icon: const Icon(Icons.sync, size: 16),
+              label: const Text('智能同步（自动判断上传/下载）', style: TextStyle(fontSize: 12)),
+            ),
+          ),
+          if (c.lastResult.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(c.lastResult,
+                style: const TextStyle(fontSize: 11, color: AppColors.inkSoft, height: 1.5)),
+          ],
+        ],
+      ),
+    );
+  }
+}
 
 class _SyncBlock extends StatefulWidget {
   const _SyncBlock({required this.onChanged});
@@ -718,11 +1154,11 @@ class _SyncBlockState extends State<_SyncBlock> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('先不处理')),
             TextButton(
               onPressed: () => Navigator.pop(ctx, 'pull'),
-              child: const Text('用云端覆盖本机'),
+              child: const Text('合并云端到本机'),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, 'push'),
-              child: const Text('用本机覆盖云端'),
+              child: const Text('合并本机到云端'),
             ),
           ],
         ),
@@ -733,10 +1169,9 @@ class _SyncBlockState extends State<_SyncBlock> {
         if (!mounted) return;
         final ok = await confirm(
           context,
-          title: '确认用云端覆盖本机？',
-          message: '本机当前数据会先自动备份，再被云端快照替换。',
-          confirm: '覆盖',
-          danger: true,
+          title: '确认合并云端到本机？',
+          message: '两边独有的书都保留，同名的书以云端版本为准更新，不会删书。本机数据会先自动备份。',
+          confirm: '合并下载',
         );
         if (!ok) return;
         await state.syncPull();
@@ -758,10 +1193,10 @@ class _SyncBlockState extends State<_SyncBlock> {
   Future<void> _pull() async {
     final ok = await confirm(
       context,
-      title: '用云端快照覆盖本机？',
-      message: '本机当前数据会先自动备份一份，再被云端内容替换。这个操作不能撤销，但可以从备份恢复。',
-      confirm: '覆盖',
-      danger: true,
+      title: '合并云端数据到本机？',
+      message: '两边独有的书都会保留，同名的书以云端版本为准更新，不会删书。\n'
+          '本机数据会先自动备份一份，可从备份恢复。',
+      confirm: '合并下载',
     );
     if (!ok) return;
     await _run((s) async {
@@ -796,8 +1231,8 @@ class _SyncBlockState extends State<_SyncBlock> {
                     color: AppColors.accentSoft,
                     borderRadius: BorderRadius.circular(4),
                   ),
-                  child: const Text('WebDAV',
-                      style: TextStyle(fontSize: 9.5, color: AppColors.accent, height: 1.5)),
+                  child: Text(c.lanMode ? '局域网' : 'WebDAV',
+                      style: const TextStyle(fontSize: 9.5, color: AppColors.accent, height: 1.5)),
                 ),
                 const Spacer(),
                 if (c.enabled && c.configured)
@@ -818,6 +1253,28 @@ class _SyncBlockState extends State<_SyncBlock> {
               ],
             ),
           ),
+          const SizedBox(height: 6),
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, label: Text('WebDAV 云同步', style: TextStyle(fontSize: 11.5))),
+              ButtonSegment(value: true, label: Text('局域网直连', style: TextStyle(fontSize: 11.5))),
+            ],
+            selected: {c.lanMode},
+            showSelectedIcon: false,
+            style: const ButtonStyle(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onSelectionChanged: busy
+                ? null
+                : (v) {
+                    state.setSyncMode(v.first);
+                    widget.onChanged();
+                  },
+          ),
+          const SizedBox(height: 10),
+          if (c.lanMode) _LanSyncPanel(onChanged: widget.onChanged),
+          if (!c.lanMode)
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
@@ -1035,7 +1492,7 @@ class _SyncBlockState extends State<_SyncBlock> {
                       TextButton(
                         onPressed: _push,
                         style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                        child: const Text('覆盖上传', style: TextStyle(fontSize: 11.5)),
+                        child: const Text('合并上传', style: TextStyle(fontSize: 11.5)),
                       ),
                       Text(
                         '·',
@@ -1043,11 +1500,8 @@ class _SyncBlockState extends State<_SyncBlock> {
                       ),
                       TextButton(
                         onPressed: _pull,
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          foregroundColor: AppColors.danger,
-                        ),
-                        child: const Text('云端覆盖本机', style: TextStyle(fontSize: 11.5)),
+                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                        child: const Text('云端合并到本机', style: TextStyle(fontSize: 11.5)),
                       ),
                     ],
                   ),
@@ -1122,9 +1576,9 @@ class _SyncBlockState extends State<_SyncBlock> {
                     SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '同步是整包覆盖，不做行级合并：两台设备同时改同一章，以最后同步的那边为准，'
-                        '另一边可以在本机备份里找回。封面、人物、设定、大纲都会一起同步；'
-                        '章节历史、草稿、回收站只留在本机。',
+                        '同步按书合并：两边各自独有的书都会保留，不会删书；同名的书以对方版本更新。'
+                        '同一章若两边都改过，以对方版本为准，另一边可在备份里找回。'
+                        '封面、人物、设定、大纲都会一起同步；章节历史、草稿、回收站只留在本机。',
                         style: TextStyle(fontSize: 11, color: AppColors.inkSoft, height: 1.6),
                       ),
                     ),

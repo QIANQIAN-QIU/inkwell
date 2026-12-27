@@ -5,6 +5,7 @@ import '../app.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
 import 'common.dart';
+import 'card_folder_page.dart';
 
 /// 三个页签共用的骨架：异步载入书内资料。
 mixin _ExtrasMixin<T extends StatefulWidget> on State<T> {
@@ -26,6 +27,82 @@ mixin _ExtrasMixin<T extends StatefulWidget> on State<T> {
   Future<void> persist() async {
     await AppScope.read(context).saveExtras(bookId);
   }
+}
+
+/// 只做一件事：新建文件夹。返回输入的名字，取消返回 null。
+Future<String?> askNewGroupDialog(BuildContext context, List<String> existing) async {
+  final ctrl = TextEditingController();
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('新建文件夹'),
+      content: TextField(
+        controller: ctrl,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: '文件夹名', isDense: true),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+        FilledButton(
+          onPressed: () {
+            final name = ctrl.text.trim();
+            if (name.isEmpty) return;
+            if (existing.contains(name)) {
+              toast(ctx, '已经有同名文件夹了');
+              return;
+            }
+            Navigator.pop(ctx, name);
+          },
+          child: const Text('确定'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// 长按文件夹进入编辑：改名 / 删除。返回 (动作, 新名字)。
+Future<(String, String)?> editFolderDialog(
+  BuildContext context,
+  String name,
+  int count,
+) async {
+  final ctrl = TextEditingController(text: name);
+  return showDialog<(String, String)?>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('编辑文件夹'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: '文件夹名', isDense: true),
+          ),
+          const SizedBox(height: 8),
+          Text(count > 0 ? '里面有 $count 条，删除后会变成未分组' : '空文件夹',
+              style: const TextStyle(fontSize: 11, color: AppColors.inkSoft)),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, ('delete', '')),
+          style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+          child: const Text('删除'),
+        ),
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+        FilledButton(
+          onPressed: () {
+            final n = ctrl.text.trim();
+            if (n.isEmpty) return;
+            Navigator.pop(ctx, ('rename', n));
+          },
+          child: const Text('保存'),
+        ),
+      ],
+    ),
+  );
 }
 
 // ---------------- 大纲 ----------------
@@ -464,206 +541,110 @@ class _CharactersTabState extends State<CharactersTab> with _ExtrasMixin<Charact
     loadExtras();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    if (loading) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
-    final list = extras!.characters;
-    if (list.isEmpty) {
-      return EmptyState(
-        icon: Icons.people_outline,
-        title: '还没有人物',
-        description: '把主角、反派、关键配角记下来，写到后期不容易崩人设。',
-        action: FilledButton.icon(
-          onPressed: () => _edit(context, null),
-          icon: const Icon(Icons.add, size: 18),
-          label: const Text('添加人物'),
-        ),
-      );
+  Future<void> _addFolder() async {
+    final e = extras;
+    if (e == null) return;
+    final name = await askNewGroupDialog(context, e.characterGroups);
+    if (name == null || !mounted) return;
+    e.characterGroups.add(name);
+    await persist();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _editFolder(String group, int count) async {
+    final e = extras;
+    if (e == null) return;
+    final res = await editFolderDialog(context, group, count);
+    if (res == null || !mounted) return;
+    final (action, next) = res;
+    if (action == 'delete') {
+      e.characterGroups.remove(group);
+      for (final c in e.characters) {
+        if (c.group == group) c.group = '';
+      }
+    } else if (action == 'rename') {
+      if (next == group) return;
+      if (e.characterGroups.contains(next)) {
+        toast(context, '已经有同名文件夹了');
+        return;
+      }
+      final idx = e.characterGroups.indexOf(group);
+      if (idx >= 0) e.characterGroups[idx] = next;
+      for (final c in e.characters) {
+        if (c.group == group) c.group = next;
+      }
     }
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 90),
-      itemCount: list.length + 1,
-      itemBuilder: (context, i) {
-        if (i == list.length) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: OutlinedButton.icon(
-              onPressed: () => _edit(context, null),
-              icon: const Icon(Icons.add, size: 17),
-              label: const Text('添加人物'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.accent,
-                side: const BorderSide(color: AppColors.line),
-                padding: const EdgeInsets.symmetric(vertical: 14),
+    await persist();
+    if (mounted) setState(() {});
+  }
+
+  Widget _folderCard(String group, String name, int count, bool isDefault) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () async {
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => CharacterFolderPage(bookId: bookId, group: group),
               ),
-            ),
-          );
-        }
-        final c = list[i];
-        return GestureDetector(
-          onTap: () => _edit(context, c),
+            );
+            if (mounted) await loadExtras();
+          },
+          onLongPress: isDefault ? null : () => _editFolder(group, count),
           child: Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
             decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(color: AppColors.line, width: 0.7),
             ),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                CircleAvatar(
-                  radius: 20,
-                  backgroundColor: AppColors.accentSoft,
-                  child: Text(
-                    c.name.isEmpty ? '?' : String.fromCharCode(c.name.runes.first),
-                    style: const TextStyle(fontSize: 15, color: AppColors.accent, fontWeight: FontWeight.w600),
-                  ),
-                ),
+                Icon(isDefault ? Icons.folder_special_outlined : Icons.folder_outlined,
+                    size: 26, color: AppColors.accent),
                 const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(c.name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                          const SizedBox(width: 8),
-                          TagDot(label: c.role),
-                          if (c.age.isNotEmpty) ...[
-                            const SizedBox(width: 6),
-                            Text(c.age, style: const TextStyle(fontSize: 11, color: AppColors.inkSoft)),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        [c.personality, c.specialty, c.background]
-                                .where((e) => e.isNotEmpty)
-                                .join(' · ')
-                                .isEmpty
-                            ? '还没有补充设定'
-                            : [c.personality, c.specialty, c.background]
-                                .where((e) => e.isNotEmpty)
-                                .join(' · '),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, height: 1.5, color: AppColors.inkSoft),
-                      ),
-                    ],
-                  ),
-                ),
+                Expanded(child: Text(name,
+                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600))),
+                Text('$count 人', style: const TextStyle(fontSize: 11, color: AppColors.inkSoft)),
+                const SizedBox(width: 6),
                 const Icon(Icons.chevron_right, size: 18, color: AppColors.inkSoft),
               ],
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
-  Future<void> _edit(BuildContext context, CharacterCard? card) async {
-    final name = TextEditingController(text: card?.name ?? '');
-    final role = TextEditingController(text: card?.role ?? '配角');
-    final age = TextEditingController(text: card?.age ?? '');
-    final appearance = TextEditingController(text: card?.appearance ?? '');
-    final personality = TextEditingController(text: card?.personality ?? '');
-    final specialty = TextEditingController(text: card?.specialty ?? '');
-    final mark = TextEditingController(text: card?.mark ?? '');
-    final background = TextEditingController(text: card?.background ?? '');
-    final relations = TextEditingController(text: card?.relations ?? '');
-    final notes = TextEditingController(text: card?.notes ?? '');
-
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(card == null ? '新增人物' : '编辑人物'),
-        content: SizedBox(
-          width: 520,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(children: [
-                  Expanded(flex: 3, child: TextField(controller: name, decoration: const InputDecoration(labelText: '姓名'))),
-                  const SizedBox(width: 10),
-                  Expanded(flex: 2, child: TextField(controller: role, decoration: const InputDecoration(labelText: '定位（主角/反派）'))),
-                  const SizedBox(width: 10),
-                  Expanded(flex: 2, child: TextField(controller: age, decoration: const InputDecoration(labelText: '年龄'))),
-                ]),
-                const SizedBox(height: 10),
-                TextField(controller: appearance, maxLines: 2, decoration: const InputDecoration(labelText: '外貌')),
-                const SizedBox(height: 10),
-                TextField(controller: personality, maxLines: 2, decoration: const InputDecoration(labelText: '性格')),
-                const SizedBox(height: 10),
-                Row(children: [
-                  Expanded(child: TextField(controller: specialty, decoration: const InputDecoration(labelText: '特长 / 本事'))),
-                  const SizedBox(width: 10),
-                  Expanded(child: TextField(controller: mark, decoration: const InputDecoration(labelText: '标志（口癖/习惯/物件）'))),
-                ]),
-                const SizedBox(height: 10),
-                TextField(controller: background, maxLines: 3, decoration: const InputDecoration(labelText: '背景 / 经历')),
-                const SizedBox(height: 10),
-                TextField(controller: relations, maxLines: 2, decoration: const InputDecoration(labelText: '人物关系')),
-                const SizedBox(height: 10),
-                TextField(controller: notes, maxLines: 2, decoration: const InputDecoration(labelText: '备注 / 口癖 / 伏笔')),
-              ],
+  @override
+  Widget build(BuildContext context) {
+    if (loading) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+    final all = extras!.characters;
+    final groups = extras!.characterGroups;
+    final defaultItems = all.where((c) => c.group.trim().isEmpty).toList();
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 90),
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text('人物库 · 共 ${all.length} 人',
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+            IconButton(
+              tooltip: '新建文件夹',
+              onPressed: _addFolder,
+              icon: const Icon(Icons.create_new_folder_outlined, size: 19, color: AppColors.accent),
+              visualDensity: VisualDensity.compact,
             ),
-          ),
+          ],
         ),
-        actions: [
-          if (card != null)
-            TextButton(
-              onPressed: () async {
-                extras!.characters.remove(card);
-                Navigator.pop(ctx);
-                setState(() {});
-                await persist();
-              },
-              style: TextButton.styleFrom(foregroundColor: AppColors.danger),
-              child: const Text('删除'),
-            ),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(
-            onPressed: () async {
-              final n = name.text.trim();
-              if (n.isEmpty) return;
-              if (card == null) {
-                extras!.characters.add(CharacterCard(
-                  id: DateTime.now().microsecondsSinceEpoch.toString(),
-                  name: n,
-                  role: role.text.trim(),
-                  age: age.text.trim(),
-                  appearance: appearance.text.trim(),
-                  personality: personality.text.trim(),
-                  specialty: specialty.text.trim(),
-                  mark: mark.text.trim(),
-                  background: background.text.trim(),
-                  relations: relations.text.trim(),
-                  notes: notes.text.trim(),
-                ));
-              } else {
-                card
-                  ..name = n
-                  ..role = role.text.trim()
-                  ..age = age.text.trim()
-                  ..appearance = appearance.text.trim()
-                  ..personality = personality.text.trim()
-                  ..specialty = specialty.text.trim()
-                  ..mark = mark.text.trim()
-                  ..background = background.text.trim()
-                  ..relations = relations.text.trim()
-                  ..notes = notes.text.trim();
-              }
-              Navigator.pop(ctx);
-              setState(() {});
-              await persist();
-            },
-            child: const Text('保存'),
-          ),
-        ],
-      ),
+        const SizedBox(height: 8),
+        _folderCard('', '默认文件夹（未分组）', defaultItems.length, true),
+        for (final g in groups)
+          _folderCard(g, g, all.where((c) => c.group == g).length, false),
+      ],
     );
   }
 }
@@ -679,9 +660,6 @@ class WorldTab extends StatefulWidget {
 }
 
 class _WorldTabState extends State<WorldTab> with _ExtrasMixin<WorldTab> {
-  String _category = '全部';
-  static const _categories = ['全部', '地点', '势力', '物品', '功法', '设定', '其他'];
-
   @override
   String get bookId => widget.book.id;
 
@@ -691,202 +669,110 @@ class _WorldTabState extends State<WorldTab> with _ExtrasMixin<WorldTab> {
     loadExtras();
   }
 
+  Future<void> _addFolder() async {
+    final e = extras;
+    if (e == null) return;
+    final name = await askNewGroupDialog(context, e.worldGroups);
+    if (name == null || !mounted) return;
+    e.worldGroups.add(name);
+    await persist();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _editFolder(String group, int count) async {
+    final e = extras;
+    if (e == null) return;
+    final res = await editFolderDialog(context, group, count);
+    if (res == null || !mounted) return;
+    final (action, next) = res;
+    if (action == 'delete') {
+      e.worldGroups.remove(group);
+      for (final w in e.world) {
+        if (w.group == group) w.group = '';
+      }
+    } else if (action == 'rename') {
+      if (next == group) return;
+      if (e.worldGroups.contains(next)) {
+        toast(context, '已经有同名文件夹了');
+        return;
+      }
+      final idx = e.worldGroups.indexOf(group);
+      if (idx >= 0) e.worldGroups[idx] = next;
+      for (final w in e.world) {
+        if (w.group == group) w.group = next;
+      }
+    }
+    await persist();
+    if (mounted) setState(() {});
+  }
+
+  Widget _folderCard(String group, String name, int count, bool isDefault) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () async {
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => WorldFolderPage(bookId: bookId, group: group),
+              ),
+            );
+            if (mounted) await loadExtras();
+          },
+          onLongPress: isDefault ? null : () => _editFolder(group, count),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.line, width: 0.7),
+            ),
+            child: Row(
+              children: [
+                Icon(isDefault ? Icons.folder_special_outlined : Icons.folder_outlined,
+                    size: 26, color: AppColors.accent),
+                const SizedBox(width: 12),
+                Expanded(child: Text(name,
+                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600))),
+                Text('$count 条', style: const TextStyle(fontSize: 11, color: AppColors.inkSoft)),
+                const SizedBox(width: 6),
+                const Icon(Icons.chevron_right, size: 18, color: AppColors.inkSoft),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (loading) return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     final all = extras!.world;
-    final list = _category == '全部' ? all : all.where((e) => e.category == _category).toList();
-
-    return Column(
+    final groups = extras!.worldGroups;
+    final defaultItems = all.where((e) => e.group.trim().isEmpty).toList();
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 90),
       children: [
-        SizedBox(
-          height: 46,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            children: _categories
-                .map((c) => Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        label: Text(c),
-                        selected: _category == c,
-                        onSelected: (_) => setState(() => _category = c),
-                        labelStyle: TextStyle(
-                          fontSize: 12,
-                          color: _category == c ? Colors.white : AppColors.inkSoft,
-                        ),
-                        selectedColor: AppColors.accent,
-                        showCheckmark: false,
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ))
-                .toList(),
-          ),
-        ),
-        Expanded(
-          child: list.isEmpty
-              ? EmptyState(
-                  icon: Icons.public,
-                  title: '设定库是空的',
-                  description: '地点、门派、法宝、境界体系……随手记，写的时候能查。',
-                  action: FilledButton.icon(
-                    onPressed: () => _edit(context, null),
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('新增设定'),
-                  ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 90),
-                  itemCount: list.length + 1,
-                  itemBuilder: (context, i) {
-                    if (i == list.length) {
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        child: OutlinedButton.icon(
-                          onPressed: () => _edit(context, null),
-                          icon: const Icon(Icons.add, size: 17),
-                          label: const Text('新增设定'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.accent,
-                            side: const BorderSide(color: AppColors.line),
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                          ),
-                        ),
-                      );
-                    }
-                    final e = list[i];
-                    return GestureDetector(
-                      onTap: () => _edit(context, e),
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: AppColors.line, width: 0.7),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                TagDot(label: e.category),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(e.title,
-                                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                                ),
-                                const Icon(Icons.chevron_right, size: 17, color: AppColors.inkSoft),
-                              ],
-                            ),
-                            if (e.content.isNotEmpty) ...[
-                              const SizedBox(height: 6),
-                              Text(
-                                e.content,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12, height: 1.6, color: AppColors.inkSoft),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-        ),
-      ],
-    );
-  }
-
-  Future<void> _edit(BuildContext context, WorldEntry? entry) async {
-    final title = TextEditingController(text: entry?.title ?? '');
-    final content = TextEditingController(text: entry?.content ?? '');
-    String category = entry?.category ?? (_category == '全部' ? '设定' : _category);
-    if (!_categories.contains(category)) category = '其他';
-
-    await showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: Text(entry == null ? '新增设定' : '编辑设定'),
-          content: SizedBox(
-            width: 500,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 6,
-                    children: _categories
-                        .where((c) => c != '全部')
-                        .map((c) => ChoiceChip(
-                              label: Text(c),
-                              selected: category == c,
-                              onSelected: (_) => setLocal(() => category = c),
-                              labelStyle: TextStyle(
-                                fontSize: 12,
-                                color: category == c ? Colors.white : AppColors.inkSoft,
-                              ),
-                              selectedColor: AppColors.accent,
-                              showCheckmark: false,
-                              visualDensity: VisualDensity.compact,
-                            ))
-                        .toList(),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(controller: title, decoration: const InputDecoration(hintText: '名称')),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: content,
-                    maxLines: 7,
-                    minLines: 5,
-                    decoration: const InputDecoration(hintText: '描述、规则、来历、限制……'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            if (entry != null)
-              TextButton(
-                onPressed: () async {
-                  extras!.world.remove(entry);
-                  Navigator.pop(ctx);
-                  setState(() {});
-                  await persist();
-                },
-                style: TextButton.styleFrom(foregroundColor: AppColors.danger),
-                child: const Text('删除'),
-              ),
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-            FilledButton(
-              onPressed: () async {
-                final t = title.text.trim();
-                if (t.isEmpty) return;
-                if (entry == null) {
-                  extras!.world.add(WorldEntry(
-                    id: DateTime.now().microsecondsSinceEpoch.toString(),
-                    category: category,
-                    title: t,
-                    content: content.text.trim(),
-                  ));
-                } else {
-                  entry
-                    ..category = category
-                    ..title = t
-                    ..content = content.text.trim();
-                }
-                Navigator.pop(ctx);
-                setState(() {});
-                await persist();
-              },
-              child: const Text('保存'),
+        Row(
+          children: [
+            Expanded(child: Text('设定库 · 共 ${all.length} 条',
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+            IconButton(
+              tooltip: '新建文件夹',
+              onPressed: _addFolder,
+              icon: const Icon(Icons.create_new_folder_outlined, size: 19, color: AppColors.accent),
+              visualDensity: VisualDensity.compact,
             ),
           ],
         ),
-      ),
+        const SizedBox(height: 8),
+        _folderCard('', '默认文件夹（未分组）', defaultItems.length, true),
+        for (final g in groups)
+          _folderCard(g, g, all.where((e) => e.group == g).length, false),
+      ],
     );
   }
 }

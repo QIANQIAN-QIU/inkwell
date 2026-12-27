@@ -90,6 +90,11 @@ class EditorPalette {
   static EditorPalette byId(String id) => all.firstWhere((e) => e.id == id, orElse: () => paper);
 }
 
+/// 夜间按钮在米黄与夜间之间切换，避免 UI 里再写死主题 id。
+String nextThemeId(String current) =>
+    current == EditorPalette.night.id ? EditorPalette.paper.id : EditorPalette.night.id;
+
+
 /// 可选正文字体。Windows 上宋体/楷体通常存在，Android 会回落到默认字体。
 class EditorFonts {
   static const options = <MapEntry<String, String>>[
