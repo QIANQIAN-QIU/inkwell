@@ -533,8 +533,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       ),
     ),
     if (_findOpen) _findPanel(),
-    if (_showNames && _wide) _nameStrip(),
-    if (_wide && _panel != null) _panelBody(),
     AnimatedSize(
       duration: const Duration(milliseconds: 180),
       alignment: Alignment.bottomCenter,
