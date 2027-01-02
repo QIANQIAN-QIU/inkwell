@@ -140,6 +140,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   bool get _wide => MediaQuery.sizeOf(context).width >= 1100;
   /// 侧栏宽度固定（约 200），文字与按钮放大幅度比正文克制，避免挤爆。
   double get _railS => _s > 1.15 ? 1.15 : _s;
+  /// 上下工具栏按钮的放大系数：比正文克制，避免平板上按钮显得又大又笨。
+  double get _chromeS => 1.0 + (_s - 1.0) * 0.35;
 
   Future<void> _bootstrap() async {
     final state = AppScope.read(context);
@@ -538,15 +540,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       alignment: Alignment.bottomCenter,
       child: (_immersive || _reading)
           ? const SizedBox(width: double.infinity)
-          : (_wide
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _bottomBar(),
-                    _wideStatusBar(),
-                  ],
-                )
-              : _bottomBar()),
+          : _bottomBar(),
     ),
   ],
     );
@@ -852,32 +846,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _wideStatusBar() {
-    final state = _state;
-    final total = state?.books.fold<int>(0, (s, b) => s + b.words) ?? 0;
-    final rec = state?.syncHistory.records.firstOrNull;
-    final syncText = rec == null
-        ? '未同步'
-        : '${rec.ok ? '同步成功' : '同步失败'} ${rec.at.toString().substring(0, 19).replaceAll('T', ' ')}';
-    return Container(
-      width: double.infinity,
-      height: 28 * _s,
-      padding: EdgeInsets.symmetric(horizontal: 12),
-      decoration: BoxDecoration(
-        color: _palette.uiBar,
-        border: Border(top: BorderSide(color: _palette.divider, width: 0.7)),
-      ),
-      child: Row(
-        children: [
-          Text('全书 $total 字 · 本章 $_words 字',
-              style: TextStyle(fontSize: 11, color: _palette.faint)),
-          const Spacer(),
-          Text(syncText, style: TextStyle(fontSize: 11, color: _palette.faint)),
-        ],
-      ),
-    );
-  }
-
   // ---------------- 顶栏 ----------------
 
   Future<void> _manualSave() async {
@@ -921,9 +889,9 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   Widget _topBar() {
     final compact = MediaQuery.sizeOf(context).width < 520;
-    final box = (compact ? 34.0 : 42.0) * _s;
+    final box = (compact ? 34.0 : 42.0) * _chromeS;
     return Container(
-      padding: EdgeInsets.fromLTRB(8 * _s, 6 * _s, 10 * _s, 6 * _s),
+      padding: EdgeInsets.fromLTRB(8 * _chromeS, 6 * _chromeS, 10 * _chromeS, 6 * _chromeS),
       decoration: BoxDecoration(
         color: _palette.uiBar,
         border: Border(bottom: BorderSide(color: _palette.divider, width: 0.7)),
@@ -960,7 +928,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             child: _featureGridIcon(),
             box: box,
           ),
-          SizedBox(width: 12 * _s),
+          SizedBox(width: 12 * _chromeS),
           _wordPill(),
           const Spacer(),
           _topIcon(
@@ -1015,10 +983,10 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         customBorder: const CircleBorder(),
         child: SizedBox(
           width: box,
-          height: 40 * _s,
+          height: 40 * _chromeS,
           child: Center(
             child: Transform.scale(
-              scale: _s,
+              scale: _chromeS,
               child: child ?? Icon(icon, size: size, color: color),
             ),
           ),
@@ -1099,13 +1067,14 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     return Tooltip(
       message: status,
       child: Container(
-        padding: EdgeInsets.symmetric(horizontal: 9 * _s, vertical: 3 * _s),
+        padding: EdgeInsets.symmetric(horizontal: 9 * _chromeS, vertical: 3 * _chromeS),
         decoration: BoxDecoration(
           color: _toolActive,
-          borderRadius: BorderRadius.circular(11 * _s),
+          borderRadius: BorderRadius.circular(11 * _chromeS),
         ),
         child: Text(
           '${groupDigits(_words)}字',
+          textScaler: TextScaler.noScaling,
           style: const TextStyle(fontSize: 11.5, color: Colors.white, height: 1.2),
         ),
       ),
@@ -1153,7 +1122,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: SizedBox(
-                  height: 44 * _s,
+                  height: 44 * _chromeS,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1238,11 +1207,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       child: InkWell(
         onTap: onTap,
         child: SizedBox(
-          width: 38 * _s,
-          height: 44 * _s,
+          width: 38 * _chromeS,
+          height: 44 * _chromeS,
           child: Center(
             child: Transform.scale(
-              scale: _s,
+              scale: _chromeS,
               child: child ?? Icon(icon, size: iconSize, color: _toolInk(active)),
             ),
           ),
@@ -1312,7 +1281,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   Widget _nameStrip() {
     final names = _state?.prefs.quickNames ?? const <QuickName>[];
     return Container(
-      height: 46 * _s,
+      height: 46 * _chromeS,
       decoration: BoxDecoration(
         color: _palette.uiBar,
         border: Border(
@@ -1327,11 +1296,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             child: InkWell(
               onTap: _addQuickName,
               child: SizedBox(
-                width: 42 * _s,
-                height: 46 * _s,
+                width: 42 * _chromeS,
+                height: 46 * _chromeS,
                 child: Center(
                   child: Icon(Icons.add_circle_outline,
-                      size: 22 * _s, color: AppColors.inkSoft),
+                      size: 22 * _chromeS, color: AppColors.inkSoft),
                 ),
               ),
             ),
@@ -1365,10 +1334,10 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             child: InkWell(
               onTap: _openQuickNames,
               child: SizedBox(
-                width: 36 * _s,
-                height: 46 * _s,
+                width: 36 * _chromeS,
+                height: 46 * _chromeS,
                 child: Center(
-                  child: Icon(Icons.more_vert, size: 19 * _s, color: AppColors.inkSoft),
+                  child: Icon(Icons.more_vert, size: 19 * _chromeS, color: AppColors.inkSoft),
                 ),
               ),
             ),
@@ -1391,8 +1360,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       onTap: () => _togglePanel(index),
       child: Container(
         padding: EdgeInsets.symmetric(
-          horizontal: (MediaQuery.sizeOf(context).width < 430 ? 7 : 13) * _s,
-          vertical: 8 * _s,
+          horizontal: (MediaQuery.sizeOf(context).width < 430 ? 7 : 13) * _chromeS,
+          vertical: 8 * _chromeS,
         ),
         decoration: BoxDecoration(
           color: active ? _palette.divider.withValues(alpha: 0.35) : Colors.transparent,
@@ -1405,6 +1374,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         ),
         child: Text(
           label,
+          textScaler: TextScaler.noScaling,
           style: TextStyle(
             fontSize: 14,
             color: active ? _palette.text : _palette.text.withValues(alpha: 0.82),
@@ -1431,10 +1401,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         _focus.requestFocus();
       },
       child: SizedBox(
-        width: (MediaQuery.sizeOf(context).width < 430 ? 27 : 31) * _s,
-        height: 44 * _s,
+        width: (MediaQuery.sizeOf(context).width < 430 ? 27 : 31) * _chromeS,
+        height: 44 * _chromeS,
         child: Center(
           child: Text(chars,
+              textScaler: TextScaler.noScaling,
               style: TextStyle(
                 fontSize: MediaQuery.sizeOf(context).width < 430 ? 14 : 15,
                 color: _palette.text,
@@ -1918,9 +1889,9 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   Widget _sep() => Container(
         width: 0.7,
-        height: 18 * _s,
+        height: 18 * _chromeS,
         color: _palette.divider,
-        margin: EdgeInsets.symmetric(horizontal: 4 * _s),
+        margin: EdgeInsets.symmetric(horizontal: 4 * _chromeS),
       );
 
   // ---------------- 专注模式 ----------------
@@ -2092,7 +2063,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 14,
+                fontSize: 12.5,
                 color: active ? AppColors.accent : AppColors.ink,
                 fontWeight: active ? FontWeight.w600 : FontWeight.w400,
               ),
@@ -2100,7 +2071,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             const SizedBox(height: 2),
             Text(
               '创作于 ${c.createdAt.toString().substring(0, 16).replaceAll('T', ' ')}',
-              style: const TextStyle(fontSize: 10, color: AppColors.inkSoft),
+              style: const TextStyle(fontSize: 9, color: AppColors.inkSoft),
             ),
           ],
         ),
@@ -2936,11 +2907,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     // 平板上一行直接摆下全部 8 个入口
     final cell = width / (width >= 760 ? 8 : 6);
     return Container(
-      height: 74 * _s,
+      height: 74 * _chromeS,
       color: _palette.uiBar,
       child: ListView(
         scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.symmetric(vertical: 8 * _s),
+        padding: EdgeInsets.symmetric(vertical: 8 * _chromeS),
         children: [
           _featureItem(cell, Icons.psychology_alt_outlined, '生成器', () {
             showGeneratorMenu(context, onInsert: (text) => _insertRaw(text));
@@ -2966,12 +2937,13 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 24 * _s, color: _palette.text),
-            SizedBox(height: 6 * _s),
+            Icon(icon, size: 24 * _chromeS, color: _palette.text),
+            SizedBox(height: 6 * _chromeS),
             Text(
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+              textScaler: TextScaler.noScaling,
               style: TextStyle(fontSize: 12, color: _palette.faint),
             ),
           ],
@@ -3932,7 +3904,7 @@ String _hhmmss(int sec) {
 
 Widget _wideStatTile(String label, String value, EditorPalette palette) {
   return Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
     decoration: BoxDecoration(
       color: palette.bg,
       borderRadius: BorderRadius.circular(8),
@@ -3944,10 +3916,15 @@ Widget _wideStatTile(String label, String value, EditorPalette palette) {
         Text(label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 10.5, color: palette.faint)),
+            style: TextStyle(fontSize: 9.5, color: palette.faint)),
         const SizedBox(height: 2),
-        Text(value,
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: palette.text)),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(value,
+              maxLines: 1,
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: palette.text)),
+        ),
       ],
     ),
   );
@@ -3999,7 +3976,7 @@ class _WideStatsCardState extends State<_WideStatsCard> {
                   child: _wideStatTile('本次字数', '${s.words}', widget.palette)),
               const SizedBox(width: 8),
               Expanded(
-                  child: _wideStatTile('输入速度（字/分）', '${s.speed.round()}', widget.palette)),
+                  child: _wideStatTile('输入速度/分', '${s.speed.round()}', widget.palette)),
             ],
           ),
           const SizedBox(height: 8),
