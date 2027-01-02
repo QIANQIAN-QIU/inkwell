@@ -103,11 +103,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   /// 正在销毁：dispose 里兜底落盘时不能再 setState。
   bool _disposing = false;
 
-  /// 宽屏工作区（左侧章节栏 + 右侧功能栏）状态。
-  bool _wideInit = false;
-  bool _wideLeftOpen = true;
-  bool _wideRightOpen = true;
-  bool _widePunctOpen = false;
   /// 实时统计：码字时间、空闲时间与最近一次输入时刻。
   int _activeSeconds = 0;
   int _idleSeconds = 0;
@@ -145,18 +140,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   bool get _wide => MediaQuery.sizeOf(context).width >= 1100;
   /// 侧栏宽度固定（约 200），文字与按钮放大幅度比正文克制，避免挤爆。
   double get _railS => _s > 1.15 ? 1.15 : _s;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final wide = _wide;
-    if (wide && !_wideInit) {
-      _wideInit = true;
-      _wideRightOpen = MediaQuery.sizeOf(context).width >= 1400;
-    } else if (!wide) {
-      _wideInit = false;
-    }
-  }
 
   Future<void> _bootstrap() async {
     final state = AppScope.read(context);
@@ -413,6 +396,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           backgroundColor: _palette.bg,
           resizeToAvoidBottomInset: true,
           drawer: _wide ? null : _catalogDrawer(),
+          endDrawer: Drawer(
+            backgroundColor: AppColors.paper,
+            width: 360,
+            child: SafeArea(child: ReferencePanel(bookId: widget.bookId)),
+          ),
           body: SafeArea(
             child: Stack(
               children: [
@@ -450,7 +438,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       alignment: Alignment.topCenter,
       child: (_immersive || _reading)
           ? const SizedBox(width: double.infinity)
-          : (_wide ? _wideTopBar() : _topBar()),
+          : _topBar(),
     ),
     AnimatedSize(
       duration: const Duration(milliseconds: 160),
@@ -463,10 +451,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         builder: (context, c) {
           _viewportHeight = c.maxHeight;
           final width = c.maxWidth;
-          // 平板 / 大屏按比例放宽正文栏，但最多占屏宽的 88%
-          final preferred = _prefs.contentWidth * _s;
-          final maxContent = width * 0.88;
-          final contentWidth = preferred < maxContent ? preferred : maxContent;
+          // 正文贴着左右侧栏铺满，只留很小的边距
+          final contentWidth = width - 16 * _s;
           _textWidth = contentWidth;
           return Center(
             child: SizedBox(
@@ -556,7 +542,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               ? Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (_widePunctOpen) _bottomBar(),
+                    _bottomBar(),
                     _wideStatusBar(),
                   ],
                 )
@@ -575,58 +561,10 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     final rightW = screenW < 1400 ? 236.0 : 260.0;
     return Row(
       children: [
-        if (_wideLeftOpen) SizedBox(width: leftW, child: _wideLeftRail()),
-        Expanded(
-          child: Stack(
-            children: [
-              _centerColumn(),
-              Positioned(
-                left: 0,
-                bottom: 36 * _s,
-                child: _railToggle(
-                  icon: _wideLeftOpen ? Icons.chevron_left : Icons.chevron_right,
-                  tip: _wideLeftOpen ? '收起目录' : '展开目录',
-                  onTap: () => setState(() => _wideLeftOpen = !_wideLeftOpen),
-                ),
-              ),
-              Positioned(
-                right: 0,
-                bottom: 36 * _s,
-                child: _railToggle(
-                  icon: _wideRightOpen ? Icons.chevron_right : Icons.chevron_left,
-                  tip: _wideRightOpen ? '收起功能' : '展开功能',
-                  onTap: () => setState(() => _wideRightOpen = !_wideRightOpen),
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (_wideRightOpen) SizedBox(width: rightW, child: _wideRightRail()),
+        SizedBox(width: leftW, child: _wideLeftRail()),
+        Expanded(child: _centerColumn()),
+        SizedBox(width: rightW, child: _wideRightRail()),
       ],
-    );
-  }
-
-  Widget _railToggle({
-    required IconData icon,
-    required String tip,
-    required VoidCallback onTap,
-  }) {
-    return Tooltip(
-      message: tip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: Container(
-          width: 26,
-          height: 26,
-          decoration: BoxDecoration(
-            color: _palette.uiBar,
-            borderRadius: BorderRadius.circular(13),
-            border: Border.all(color: _palette.divider, width: 0.7),
-          ),
-          child: Center(child: Icon(icon, size: 16, color: _palette.faint)),
-        ),
-      ),
     );
   }
 
@@ -653,217 +591,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               size: size * k,
               color: active ? _toolActive : _palette.text.withValues(alpha: 0.85),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _wideDropdown<T>({
-    required T value,
-    required List<DropdownMenuItem<T>> items,
-    required ValueChanged<T?> onChanged,
-    required double width,
-  }) {
-    return SizedBox(
-      width: width * _s,
-      height: 34 * _s,
-      child: DropdownButton<T>(
-        value: value,
-        items: items,
-        onChanged: onChanged,
-        isExpanded: true,
-        isDense: true,
-        underline: const SizedBox(),
-        iconSize: 15 * _s,
-        dropdownColor: _palette.uiBar,
-        borderRadius: BorderRadius.circular(8),
-        style: TextStyle(fontSize: 13, color: _palette.text),
-        padding: EdgeInsets.symmetric(horizontal: 7 * _s),
-      ),
-    );
-  }
-
-  Widget _wideTopBar() {
-    final sel = _controller.selection;
-    final hasSel = sel.isValid && !sel.isCollapsed;
-    final fontOptions = <String, String>{
-      '': 'PuHuiTi',
-      for (final f in kBuiltInFonts) f.$2: f.$1,
-      for (final f in _prefs.importedFonts)
-        '${f['family']}': '${f['name']}',
-    };
-    final fontValue = fontOptions.containsKey(_prefs.fontFamily) ? _prefs.fontFamily : '';
-    final sizeOptions = [10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48];
-    final sizeValue = sizeOptions.contains(_prefs.fontSize.round())
-        ? _prefs.fontSize.round()
-        : 18;
-    final lineOptions = [1.2, 1.4, 1.6, 1.8, 1.9, 2.0, 2.2, 2.4, 2.6, 2.8, 3.0];
-    final lineValue = lineOptions.contains(_prefs.lineHeight) ? _prefs.lineHeight : 1.9;
-
-    Widget sep() => Container(
-          width: 0.7,
-          height: 20 * _s,
-          color: _palette.divider,
-          margin: EdgeInsets.symmetric(horizontal: 5 * _s),
-        );
-
-    return Container(
-      width: double.infinity,
-      padding: EdgeInsets.symmetric(horizontal: 8 * _s, vertical: 5 * _s),
-      decoration: BoxDecoration(
-        color: _palette.uiBar,
-        border: Border(bottom: BorderSide(color: _palette.divider, width: 0.7)),
-      ),
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        alignment: Alignment.centerLeft,
-        child: SizedBox(
-          height: 36 * _s,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _wideToolIcon(
-                icon: Icons.arrow_back_ios_new,
-                tip: '返回（有修改会提示保存）',
-                size: 17,
-                onTap: _close,
-              ),
-              sep(),
-              _wideDropdown<String>(
-                value: fontValue,
-                width: 92,
-                items: [
-                  for (final e in fontOptions.entries)
-                    DropdownMenuItem(value: e.key, child: Text(e.value)),
-                ],
-                onChanged: (v) {
-                  if (v != null) _updatePrefs((p) => p.fontFamily = v);
-                },
-              ),
-              SizedBox(width: 4 * _s),
-              _wideDropdown<int>(
-                value: sizeValue,
-                width: 56,
-                items: [
-                  for (final v in sizeOptions)
-                    DropdownMenuItem(value: v, child: Text('$v')),
-                ],
-                onChanged: (v) {
-                  if (v != null) _updatePrefs((p) => p.fontSize = v.toDouble());
-                },
-              ),
-              SizedBox(width: 4 * _s),
-              _wideDropdown<double>(
-                value: lineValue,
-                width: 78,
-                items: [
-                  for (final v in lineOptions)
-                    DropdownMenuItem(value: v, child: Text('${v.toStringAsFixed(1)}倍行距')),
-                ],
-                onChanged: (v) {
-                  if (v != null) _updatePrefs((p) => p.lineHeight = v);
-                },
-              ),
-              sep(),
-              _wideToolIcon(
-                icon: Icons.format_bold,
-                tip: '加粗',
-                active: hasSel && hasStyleAt(_styles, sel.start, sel.end, RichStyle.bold),
-                onTap: () => _applyRich(RichStyle.bold),
-              ),
-              _wideToolIcon(
-                icon: Icons.format_italic,
-                tip: '斜体',
-                active: hasSel && hasStyleAt(_styles, sel.start, sel.end, RichStyle.italic),
-                onTap: () => _applyRich(RichStyle.italic),
-              ),
-              _wideToolIcon(
-                icon: Icons.format_underlined,
-                tip: '下划线',
-                active: hasSel && hasStyleAt(_styles, sel.start, sel.end, RichStyle.underline),
-                onTap: () => _applyRich(RichStyle.underline),
-              ),
-              sep(),
-              _wideToolIcon(
-                icon: Icons.format_align_left,
-                tip: '左对齐',
-                active: _prefs.textAlign == 'left',
-                onTap: () => _updatePrefs((p) => p.textAlign = 'left'),
-              ),
-              _wideToolIcon(
-                icon: Icons.format_align_center,
-                tip: '居中',
-                active: _prefs.textAlign == 'center',
-                onTap: () => _updatePrefs((p) => p.textAlign = 'center'),
-              ),
-              _wideToolIcon(
-                icon: Icons.format_align_right,
-                tip: '右对齐',
-                active: _prefs.textAlign == 'right',
-                onTap: () => _updatePrefs((p) => p.textAlign = 'right'),
-              ),
-              sep(),
-              _wideToolIcon(
-                icon: Icons.search,
-                tip: '查找替换（Ctrl+F）',
-                onTap: _openFind,
-              ),
-              _wideToolIcon(
-                icon: Icons.person_add_alt_1_outlined,
-                tip: '插入名称',
-                active: _showNames,
-                onTap: _toggleNames,
-              ),
-              _wideToolIcon(
-                icon: Icons.undo,
-                tip: '撤销',
-                onTap: () {
-                  _undo.undo();
-                  _focus.requestFocus();
-                },
-              ),
-              _wideToolIcon(
-                icon: Icons.redo,
-                tip: '重做',
-                onTap: () {
-                  _undo.redo();
-                  _focus.requestFocus();
-                },
-              ),
-              _wideToolIcon(
-                icon: Icons.format_list_bulleted,
-                tip: '一键排版',
-                onTap: _reformat,
-              ),
-              _wideToolIcon(
-                icon: Icons.settings_ethernet,
-                tip: '标点工具条',
-                active: _widePunctOpen,
-                onTap: () => setState(() => _widePunctOpen = !_widePunctOpen),
-              ),
-              sep(),
-              _wideToolIcon(
-                icon: _prefs.theme == EditorPalette.night.id
-                    ? Icons.light_mode_outlined
-                    : Icons.dark_mode_outlined,
-                tip: '夜间 / 日间',
-                onTap: _toggleTheme,
-              ),
-              _wideToolIcon(
-                icon: Icons.save_outlined,
-                tip: '保存',
-                active: _dirty,
-                onTap: _manualSave,
-              ),
-              _wideToolIcon(
-                icon: Icons.more_horiz,
-                tip: '更多',
-                onTap: _openMoreSheet,
-              ),
-              SizedBox(width: 10 * _s),
-              _wordPill(),
-            ],
           ),
         ),
       ),
@@ -3199,11 +2926,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   /// 打开只读资料速查（文件夹层次与人物 / 设定页一致）。
   void _openReference() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ReferenceViewerPage(bookId: widget.bookId),
-      ),
-    );
+    _scaffoldKey.currentState?.openEndDrawer();
   }
 
   // ---------------- 快捷工具条 ----------------

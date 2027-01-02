@@ -17,23 +17,25 @@ class _RefEntry {
   final List<(String label, String value)> lines;
 }
 
-/// 资料速查（只读）：与人物 / 设定页的文件夹结构保持一致，
-/// 先看到文件夹列表，点进去再看条目，点条目只能查看，不能修改。
-class ReferenceViewerPage extends StatefulWidget {
-  const ReferenceViewerPage({super.key, required this.bookId});
+/// 资料速查（只读）：贴在屏幕右侧的抽屉面板，与人物 / 设定页的文件夹结构保持一致。
+/// 先看到文件夹列表，点进去看条目，再点条目在面板内查看只读详情，不跳转到别的页面、也不能修改。
+class ReferencePanel extends StatefulWidget {
+  const ReferencePanel({super.key, required this.bookId});
 
   final String bookId;
 
   @override
-  State<ReferenceViewerPage> createState() => _ReferenceViewerPageState();
+  State<ReferencePanel> createState() => _ReferencePanelState();
 }
 
-class _ReferenceViewerPageState extends State<ReferenceViewerPage> {
+class _ReferencePanelState extends State<ReferencePanel> {
   BookExtras? _extras;
   bool _loading = true;
   int _tab = 0;
-  /// null = 根目录文件夹列表；其它 = 文件夹名（'' 表示默认文件夹）
+  /// null = 根目录文件夹列表；'' = 默认文件夹；其它 = 文件夹名
   String? _folder;
+  /// null = 条目列表；非 null = 正在查看只读详情
+  _RefEntry? _detail;
 
   static const _tabs = ['人物', '设定', '大纲', '随笔'];
 
@@ -49,6 +51,16 @@ class _ReferenceViewerPageState extends State<ReferenceViewerPage> {
     setState(() {
       _extras = extras;
       _loading = false;
+    });
+  }
+
+  void _back() {
+    setState(() {
+      if (_detail != null) {
+        _detail = null;
+      } else if (_folder != null) {
+        _folder = null;
+      }
     });
   }
 
@@ -141,7 +153,9 @@ class _ReferenceViewerPageState extends State<ReferenceViewerPage> {
             g,
             _RefEntry(
               title: o.title.trim().isEmpty ? '未命名大纲' : o.title,
-              subtitle: [if (o.done) '已完成', o.content].where((s) => s.trim().isNotEmpty).join(' · '),
+              subtitle: [if (o.done) '已完成', o.content]
+                  .where((s) => s.trim().isNotEmpty)
+                  .join(' · '),
               lines: lines.where((l) => l.$2.trim().isNotEmpty).toList(),
             ),
           );
@@ -151,7 +165,9 @@ class _ReferenceViewerPageState extends State<ReferenceViewerPage> {
           put(
             '',
             _RefEntry(
-              title: n.title.trim().isEmpty ? (n.preview.isEmpty ? '未命名随笔' : n.preview) : n.title,
+              title: n.title.trim().isEmpty
+                  ? (n.preview.isEmpty ? '未命名随笔' : n.preview)
+                  : n.title,
               subtitle: n.tags.isEmpty ? '查看全部内容' : '${n.tags.join(' · ')} · 查看全部内容',
               lines: [
                 ('标签', n.tags.join(' · ')),
@@ -241,13 +257,7 @@ class _ReferenceViewerPageState extends State<ReferenceViewerPage> {
           borderRadius: BorderRadius.circular(10),
           child: InkWell(
             borderRadius: BorderRadius.circular(10),
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => _ReferenceDetailPage(title: item.title, lines: item.lines),
-                ),
-              );
-            },
+            onTap: () => setState(() => _detail = item),
             child: Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
@@ -264,7 +274,8 @@ class _ReferenceViewerPageState extends State<ReferenceViewerPage> {
                     Text(item.subtitle,
                         maxLines: 3,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 11.5, height: 1.5, color: AppColors.inkSoft)),
+                        style: const TextStyle(
+                            fontSize: 11.5, height: 1.5, color: AppColors.inkSoft)),
                   ],
                 ],
               ),
@@ -275,102 +286,114 @@ class _ReferenceViewerPageState extends State<ReferenceViewerPage> {
     );
   }
 
+  /// 只读详情，仍在同一个右侧面板内，不跳页、不提供任何编辑入口。
+  Widget _detailBody(_RefEntry item) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(bottom: 10),
+          child: Text('只读查看 · 如需修改请到作品页对应分类',
+              style: TextStyle(fontSize: 11.5, color: AppColors.inkSoft)),
+        ),
+        for (final line in item.lines) ...[
+          if (line.$2.trim().isNotEmpty)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(line.$1,
+                        style: const TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.accent)),
+                    const SizedBox(height: 4),
+                    SelectableText(
+                      line.$2,
+                      style: const TextStyle(fontSize: 13.5, height: 1.65, color: AppColors.ink),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final extras = _extras;
     final folders = extras == null ? const <String, List<_RefEntry>>{} : _foldersOf(extras);
+    final detail = _detail;
     final inFolder = _folder != null;
-    final title = inFolder ? _folderLabel(_folder!) : '资料速查';
+    final title = detail != null
+        ? detail.title
+        : inFolder
+            ? _folderLabel(_folder!)
+            : '资料速查';
+    final canBack = detail != null || inFolder;
 
     return DefaultTabController(
       length: _tabs.length,
-      child: Scaffold(
-      backgroundColor: AppColors.paper,
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            const Text('只读查看 · 按文件夹浏览',
-                style: TextStyle(fontSize: 11, fontWeight: FontWeight.normal, color: AppColors.inkSoft)),
-          ],
-        ),
-        leading: inFolder
-            ? IconButton(
-                tooltip: '返回文件夹列表',
-                icon: const Icon(Icons.arrow_back),
-                onPressed: () => setState(() => _folder = null),
-              )
-            : null,
-        bottom: TabBar(
-          isScrollable: true,
-          labelPadding: const EdgeInsets.symmetric(horizontal: 18),
-          labelColor: AppColors.accent,
-          unselectedLabelColor: AppColors.inkSoft,
-          indicatorColor: AppColors.accent,
-          labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-          unselectedLabelStyle: const TextStyle(fontSize: 13),
-          tabs: [for (final t in _tabs) Tab(text: t)],
-          onTap: (i) => setState(() {
-            _tab = i;
-            _folder = null;
-          }),
-        ),
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-          : inFolder
-              ? _itemsBody(folders[_folder] ?? const <_RefEntry>[])
-              : _rootBody(folders),
-      ),
-    );
-  }
-}
-
-/// 资料详情：只读展示，所有字段可选中复制，不提供任何编辑入口。
-class _ReferenceDetailPage extends StatelessWidget {
-  const _ReferenceDetailPage({required this.title, required this.lines});
-
-  final String title;
-  final List<(String label, String value)> lines;
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.paper,
-      appBar: AppBar(
-        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Padding(
-            padding: EdgeInsets.only(bottom: 10),
-            child: Text('只读查看 · 如需修改请到作品页对应分类',
-                style: TextStyle(fontSize: 11.5, color: AppColors.inkSoft)),
-          ),
-          for (final line in lines) ...[
-            if (line.$2.trim().isNotEmpty)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(line.$1,
-                          style: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.accent)),
-                      const SizedBox(height: 4),
-                      SelectableText(
-                        line.$2,
-                        style: const TextStyle(fontSize: 13.5, height: 1.65, color: AppColors.ink),
-                      ),
-                    ],
-                  ),
+          Row(
+            children: [
+              if (canBack)
+                IconButton(
+                  tooltip: '返回',
+                  icon: const Icon(Icons.arrow_back, size: 20),
+                  onPressed: _back,
+                )
+              else
+                const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                    const Text('只读查看 · 按文件夹浏览',
+                        style: TextStyle(fontSize: 11, color: AppColors.inkSoft)),
+                  ],
                 ),
               ),
-            const SizedBox(height: 8),
-          ],
+              IconButton(
+                tooltip: '关闭资料速查',
+                icon: const Icon(Icons.close, size: 20),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ],
+          ),
+          TabBar(
+            isScrollable: true,
+            labelPadding: const EdgeInsets.symmetric(horizontal: 16),
+            labelColor: AppColors.accent,
+            unselectedLabelColor: AppColors.inkSoft,
+            indicatorColor: AppColors.accent,
+            labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            unselectedLabelStyle: const TextStyle(fontSize: 13),
+            tabs: [for (final t in _tabs) Tab(text: t)],
+            onTap: (i) => setState(() {
+              _tab = i;
+              _folder = null;
+              _detail = null;
+            }),
+          ),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                : detail != null
+                    ? _detailBody(detail)
+                    : inFolder
+                        ? _itemsBody(folders[_folder] ?? const <_RefEntry>[])
+                        : _rootBody(folders),
+          ),
         ],
       ),
     );
