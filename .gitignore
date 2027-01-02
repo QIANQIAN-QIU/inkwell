@@ -46,3 +46,6 @@ app.*.map.json
 
 # 打包产物（APK / Windows zip）不进源码仓库
 /dist/
+
+# Windows 数据落在软件目录的 inkwell_data/ 下，不进源码仓库
+/inkwell_data/

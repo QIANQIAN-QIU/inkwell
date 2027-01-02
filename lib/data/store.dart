@@ -5,7 +5,11 @@ import 'package:path_provider/path_provider.dart';
 
 /// 本地文件仓库。
 ///
-/// 设计要点：
+/// 所有读写都经过 [root]，且 [root] 严格限制在软件自身目录内：
+/// - Windows：可执行文件所在目录下的 `inkwell_data/`（绿色便携，卸载/搬走软件即带走数据）；
+/// - Android / iOS：应用私有数据目录（其他应用与文件管理器无法随便翻到）。
+///
+/// 其他设计要点：
 /// - 一本书一个目录，章节正文单独成文件，保存时只写当前章节，几百万字也不卡；
 /// - 所有写入走「临时文件 + rename」，避免断电/崩溃留下半截 JSON；
 /// - JSON 损坏时保留 `.corrupt` 副本并回退默认值，不静默丢稿。
@@ -17,12 +21,62 @@ class Store {
 
   static Future<void> init() async {
     if (_ready) return;
-    final docs = await getApplicationDocumentsDirectory();
-    root = Directory('${docs.path}${Platform.pathSeparator}inkwell');
-    if (!await root.exists()) {
-      await root.create(recursive: true);
+    if (Platform.isWindows) {
+      // 数据只能落在软件目录里，不再写到「文档」或 AppData。
+      final exeDir = File(Platform.resolvedExecutable).parent;
+      root = Directory(_join(exeDir.path, 'inkwell_data'));
+      try {
+        await root.create(recursive: true);
+      } catch (_) {
+        // 极端情况下 data 子目录建不了（例如权限受限），仍留在软件目录根部。
+        root = exeDir;
+        try {
+          await root.create(recursive: true);
+        } catch (e) {
+          throw StateError(
+            '无法在软件目录 "${exeDir.path}" 下写入数据（$e）。'
+            '请将软件解压到可写目录，或以管理员身份运行。',
+          );
+        }
+      }
+      await _migrateWindowsLegacy();
+    } else {
+      // 安卓 / iOS：应用私有目录，等同于 Android 上的「软件目录」。
+      final docs = await getApplicationDocumentsDirectory();
+      root = Directory(_join(docs.path, 'inkwell'));
+      if (!await root.exists()) await root.create(recursive: true);
     }
     _ready = true;
+  }
+
+  /// 把旧版写在「文档/inkwell」里的数据一次性搬进软件目录，
+  /// 已经是新布局（有 library.json）时直接跳过，绝不覆盖现有书稿。
+  static Future<void> _migrateWindowsLegacy() async {
+    Directory docs;
+    try {
+      docs = await getApplicationDocumentsDirectory();
+    } catch (_) {
+      return;
+    }
+    final legacy = Directory(_join(docs.path, 'inkwell'));
+    if (root.path == legacy.path || !await legacy.exists()) return;
+    if (await file('library.json').exists()) return;
+    await _copyTree(legacy, root);
+  }
+
+  static Future<void> _copyTree(Directory from, Directory to) async {
+    await to.create(recursive: true);
+    await for (final entity in from.list()) {
+      final name = entity.path.split(Platform.pathSeparator).last;
+      final dest = Directory(_join(to.path, name));
+      if (entity is Directory) {
+        if (await dest.exists()) continue;
+        await _copyTree(entity, dest);
+      } else if (entity is File) {
+        if (await dest.exists()) continue;
+        await entity.copy(dest.path);
+      }
+    }
   }
 
   static String _join(String a, String b) => '$a${Platform.pathSeparator}$b';

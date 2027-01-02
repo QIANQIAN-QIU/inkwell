@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 /// 应用整体视觉：克制的纸墨感，避免任何"廉价网文站"的味道。
@@ -93,6 +94,21 @@ class EditorPalette {
 /// 夜间按钮在米黄与夜间之间切换，避免 UI 里再写死主题 id。
 String nextThemeId(String current) =>
     current == EditorPalette.night.id ? EditorPalette.paper.id : EditorPalette.night.id;
+
+/// 大屏界面放大系数。
+///
+/// 手机（短边 ≤ 460dp）保持原样；安卓 / iOS 平板按短边放大，最大 1.5 倍，
+/// 补偿平板 dp 物理尺寸偏小导致字号、按钮、正文栏都显小的问题。
+/// 桌面端显示器 dp 物理尺寸本身够大且窗口可调，不参与缩放。
+double uiScaleFor(Size screen) {
+  if (defaultTargetPlatform != TargetPlatform.android &&
+      defaultTargetPlatform != TargetPlatform.iOS) {
+    return 1.0;
+  }
+  final shortest = screen.shortestSide;
+  if (shortest <= 460) return 1.0;
+  return (shortest / 460).clamp(1.0, 1.5);
+}
 
 
 /// 可选正文字体。Windows 上宋体/楷体通常存在，Android 会回落到默认字体。

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:inkwell/core/theme.dart';
@@ -1816,6 +1817,29 @@ void main() {
       ]);
       expect(r.body.contains('屋里很静'), true);
       expect(r.warnings.any((w) => w.contains('重叠')), true);
+    });
+  });
+
+  group('平板界面放大系数', () {
+    tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    test('手机竖屏 / 横屏都不放大', () {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      expect(uiScaleFor(const Size(393, 852)), 1.0);
+      expect(uiScaleFor(const Size(852, 393)), 1.0);
+    });
+
+    test('平板按短边放大并封顶 1.5 倍', () {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      expect(uiScaleFor(const Size(960, 600)), closeTo(600 / 460, 0.0001));
+      expect(uiScaleFor(const Size(600, 960)), closeTo(600 / 460, 0.0001));
+      expect(uiScaleFor(const Size(1280, 800)), 1.5);
+      expect(uiScaleFor(const Size(2560, 1600)), 1.5);
+    });
+
+    test('桌面端不放大，保持原布局', () {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      expect(uiScaleFor(const Size(1920, 1080)), 1.0);
     });
   });
 }

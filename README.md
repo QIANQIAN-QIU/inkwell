@@ -168,8 +168,13 @@ lib/
 
 ## 存储布局
 
+所有数据只落在软件自身目录内，不写到系统「文档」或公共存储：
+
+- Windows：`<软件目录>/inkwell_data/`（可执行文件所在目录，不与 Flutter 自带的 `data/` 资源目录混淆；绿色便携，搬走软件即带走数据；旧版 `<Documents>/inkwell` 会在首次启动时自动迁入）
+- Android：`<应用私有数据目录>/inkwell/`（应用专属目录，其他应用无法访问）
+
 ```
-<Documents>/inkwell/
+<数据根目录>/
   library.json                     书库索引（书名、卷章结构、字数）
   prefs.json                       写作偏好
   stats.json                       每日字数与时长

@@ -11,6 +11,7 @@ import '../core/theme.dart';
 import '../core/files.dart';
 import '../core/fonts.dart';
 import '../core/typing.dart';
+import 'book_info_dialog.dart';
 import 'book_page.dart';
 import 'generators.dart';
 import 'import_page.dart';
@@ -22,6 +23,8 @@ import '../models/models.dart';
 import '../state/app_state.dart';
 import 'ai_collab_tab.dart';
 import 'common.dart';
+import 'reference_viewer.dart';
+import 'trash_page.dart';
 
 /// 沉浸写作页。
 ///
@@ -97,6 +100,18 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   bool _dirty = false;
   bool _discard = false;
   bool _immersive = false;
+  /// 正在销毁：dispose 里兜底落盘时不能再 setState。
+  bool _disposing = false;
+
+  /// 宽屏工作区（左侧章节栏 + 右侧功能栏）状态。
+  bool _wideInit = false;
+  bool _wideLeftOpen = true;
+  bool _wideRightOpen = true;
+  bool _widePunctOpen = false;
+  /// 实时统计：码字时间、空闲时间与最近一次输入时刻。
+  int _activeSeconds = 0;
+  int _idleSeconds = 0;
+  DateTime? _lastInputAt;
 
   int _words = 0;
   int _baseWords = 0;
@@ -106,6 +121,10 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   double _textWidth = 700;
   double _viewportHeight = 600;
+  /// 平板 / 大屏的界面放大系数（手机为 1），见 [uiScaleFor]。
+  double _s = 1;
+  /// 实际生效的文字缩放：系统字号设置 × 大屏放大系数。
+  TextScaler _scaler = TextScaler.noScaling;
 
   // 查找替换
   bool _findOpen = false;
@@ -120,6 +139,23 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _bootstrap();
+  }
+
+  /// 宽屏工作区：桌面 / 横屏大平板才常驻左右侧栏，手机与窄屏保持抽屉式。
+  bool get _wide => MediaQuery.sizeOf(context).width >= 1100;
+  /// 侧栏宽度固定（约 200），文字与按钮放大幅度比正文克制，避免挤爆。
+  double get _railS => _s > 1.15 ? 1.15 : _s;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final wide = _wide;
+    if (wide && !_wideInit) {
+      _wideInit = true;
+      _wideRightOpen = MediaQuery.sizeOf(context).width >= 1400;
+    } else if (!wide) {
+      _wideInit = false;
+    }
   }
 
   Future<void> _bootstrap() async {
@@ -176,6 +212,13 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       if (!mounted) return;
       if (!_focus.hasFocus) return;
       _unflushedSeconds++;
+      final typing = _lastInputAt != null &&
+          DateTime.now().difference(_lastInputAt!) < const Duration(seconds: 5);
+      if (typing) {
+        _activeSeconds++;
+      } else {
+        _idleSeconds++;
+      }
     });
 
     // 草稿快照：与正文保存错开，避免同一时刻写两份大文件
@@ -212,6 +255,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _disposing = true;
     WidgetsBinding.instance.removeObserver(this);
     _draftTimer?.cancel();
     _clock?.cancel();
@@ -251,6 +295,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       _styles = adjustForEdit(_styles, _lastText, text);
       _controller.richSpans = _styles;
       _lastText = text;
+      _lastInputAt = DateTime.now();
     }
     final w = TextCounter.count(text, countPunctuation: _prefs.countPunctuation);
     if (w != _words) {
@@ -268,10 +313,10 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     final book = _book;
     if (state == null || book == null) return;
     _dirty = false;
-    if (mounted) setState(() => _saving = true);
+    if (mounted && !_disposing) setState(() => _saving = true);
     if (_scratch) {
       widget.onScratchChanged?.call(_controller.text);
-      if (mounted) {
+      if (mounted && !_disposing) {
         setState(() {
           _saving = false;
           final now = DateTime.now();
@@ -289,7 +334,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       _unflushedSeconds = 0;
       await state.flushStats();
     }
-    if (!mounted) return;
+    if (!mounted || _disposing) return;
     setState(() {
       _saving = false;
       final now = DateTime.now();
@@ -305,6 +350,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     final tp = TextPainter(
       text: TextSpan(text: text, style: _textStyle()),
       textDirection: TextDirection.ltr,
+      textScaler: _scaler,
       maxLines: null,
     )..layout(maxWidth: _textWidth);
     final pos = tp.getOffsetForCaret(TextPosition(offset: offset.clamp(0, text.length)), Rect.zero);
@@ -333,7 +379,15 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       );
     }
 
-    return CallbackShortcuts(
+    // 平板 / 大屏：按短边整体放大文字与控件，正文栏同步放宽
+    final mq = MediaQuery.of(context);
+    _s = uiScaleFor(mq.size);
+    final sysScale = mq.textScaler.scale(1.0).clamp(0.5, 3.0).toDouble();
+    _scaler = TextScaler.linear(sysScale * _s);
+
+    return MediaQuery(
+      data: mq.copyWith(textScaler: _scaler),
+      child: CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyS, control: true): () => _flush(force: true),
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): _openFind,
@@ -358,8 +412,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           key: _scaffoldKey,
           backgroundColor: _palette.bg,
           resizeToAvoidBottomInset: true,
-          drawer: _catalogDrawer(),
-          endDrawer: _referenceDrawer(),
+          drawer: _wide ? null : _catalogDrawer(),
           body: SafeArea(
             child: Stack(
               children: [
@@ -374,120 +427,726 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
-                Column(
-                  children: [
-                    AnimatedSize(
-                      duration: const Duration(milliseconds: 180),
-                      alignment: Alignment.topCenter,
-                      child: (_immersive || _reading)
-                          ? const SizedBox(width: double.infinity)
-                          : _topBar(),
-                    ),
-                    AnimatedSize(
-                      duration: const Duration(milliseconds: 160),
-                      child: (_quickBarOpen && !_immersive && !_reading)
-                          ? _featureStrip()
-                          : const SizedBox(width: double.infinity),
-                    ),
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, c) {
-                          _viewportHeight = c.maxHeight;
-                          final width = c.maxWidth;
-                          final contentWidth =
-                              width > _prefs.contentWidth + 88 ? _prefs.contentWidth : width - 48;
-                          _textWidth = contentWidth;
-                          return Center(
-                            child: SizedBox(
-                              width: contentWidth,
-                              child: Column(
-                                children: [
-                                  _chapterHeader(),
-                                  Expanded(
-                                    child: Stack(
-                                      children: [
-                                  if (_prefs.gridLines)
-                                    Positioned.fill(
-                                      child: IgnorePointer(
-                                        child: CustomPaint(
-                                          painter: _GridPainter(
-                                            lineHeight: _prefs.fontSize * _prefs.lineHeight,
-                                            color: _palette.divider.withValues(alpha: 0.5),
-                                            top: 14,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  TextField(
-                                controller: _controller,
-                                focusNode: _focus,
-                                scrollController: _scroll,
-                                undoController: _undo,
-                                maxLines: null,
-                                expands: true,
-                                readOnly: _reading,
-                                textAlign: _alignValue(),
-                                textAlignVertical: TextAlignVertical.top,
-                                keyboardType: TextInputType.multiline,
-                                textInputAction: TextInputAction.newline,
-                                cursorColor: _palette.caret,
-                                cursorWidth: 1.6,
-                                cursorRadius: const Radius.circular(1),
-                                style: _textStyle(),
-                                strutStyle: StrutStyle(
-                                  fontSize: _prefs.fontSize,
-                                  height: _prefs.lineHeight,
-                                  forceStrutHeight: true,
-                                ),
-                                inputFormatters: [
-                                  WriteFormatter(
-                                    autoIndent: _prefs.autoIndent,
-                                    blankLine: _prefs.blankLineBetweenParagraphs,
-                                    autoPair: _prefs.autoPairPunctuation,
-                                    cnEnSpace: _prefs.spaceBetweenCnEn,
-                                  ),
-                                ],
-                                decoration: InputDecoration(
-                                  border: InputBorder.none,
-                                  enabledBorder: InputBorder.none,
-                                  focusedBorder: InputBorder.none,
-                                  filled: false,
-                                  isDense: true,
-                                  contentPadding: const EdgeInsets.symmetric(vertical: 14),
-                                  hintText: '从这一句开始……',
-                                  hintStyle: TextStyle(
-                                    color: _palette.faint.withValues(alpha: 0.7),
-                                    fontSize: _prefs.fontSize,
-                                    height: _prefs.lineHeight,
-                                  ),
-                                ),
-                                  ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    if (_findOpen) _findPanel(),
-                    AnimatedSize(
-                      duration: const Duration(milliseconds: 180),
-                      alignment: Alignment.bottomCenter,
-                      child: (_immersive || _reading)
-                          ? const SizedBox(width: double.infinity)
-                          : _bottomBar(),
-                    ),
-                  ],
-                ),
+                _wide && !_immersive && !_reading
+                    ? _wideWorkspace()
+                    : _centerColumn(),
                 if (_immersive) _immersiveExit(),
                 if (_reading) _readingExit(),
               ],
             ),
           ),
         ),
+      ),
+      ),
+    );
+  }
+
+  /// 中间写作区（窄屏为整页，宽屏位于左右侧栏之间）。
+  Widget _centerColumn() {
+    return Column(
+  children: [
+    AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      alignment: Alignment.topCenter,
+      child: (_immersive || _reading)
+          ? const SizedBox(width: double.infinity)
+          : (_wide ? _wideTopBar() : _topBar()),
+    ),
+    AnimatedSize(
+      duration: const Duration(milliseconds: 160),
+      child: (_quickBarOpen && !_immersive && !_reading && !_wide)
+          ? _featureStrip()
+          : const SizedBox(width: double.infinity),
+    ),
+    Expanded(
+      child: LayoutBuilder(
+        builder: (context, c) {
+          _viewportHeight = c.maxHeight;
+          final width = c.maxWidth;
+          // 平板 / 大屏按比例放宽正文栏，但最多占屏宽的 88%
+          final preferred = _prefs.contentWidth * _s;
+          final maxContent = width * 0.88;
+          final contentWidth = preferred < maxContent ? preferred : maxContent;
+          _textWidth = contentWidth;
+          return Center(
+            child: SizedBox(
+              width: contentWidth,
+              child: Column(
+                children: [
+                  _chapterHeader(),
+                  Expanded(
+                    child: Stack(
+                      children: [
+                  if (_prefs.gridLines)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: CustomPaint(
+                          painter: _GridPainter(
+                            lineHeight:
+                                _scaler.scale(_prefs.fontSize) * _prefs.lineHeight,
+                            color: _palette.divider.withValues(alpha: 0.5),
+                            top: 14 * _s,
+                          ),
+                        ),
+                      ),
+                    ),
+                  TextField(
+                controller: _controller,
+                focusNode: _focus,
+                scrollController: _scroll,
+                undoController: _undo,
+                maxLines: null,
+                expands: true,
+                readOnly: _reading,
+                textAlign: _alignValue(),
+                textAlignVertical: TextAlignVertical.top,
+                keyboardType: TextInputType.multiline,
+                textInputAction: TextInputAction.newline,
+                cursorColor: _palette.caret,
+                cursorWidth: 1.6,
+                cursorRadius: const Radius.circular(1),
+                style: _textStyle(),
+                strutStyle: StrutStyle(
+                  fontSize: _prefs.fontSize,
+                  height: _prefs.lineHeight,
+                  forceStrutHeight: true,
+                ),
+                inputFormatters: [
+                  WriteFormatter(
+                    autoIndent: _prefs.autoIndent,
+                    blankLine: _prefs.blankLineBetweenParagraphs,
+                    autoPair: _prefs.autoPairPunctuation,
+                    cnEnSpace: _prefs.spaceBetweenCnEn,
+                  ),
+                ],
+                decoration: InputDecoration(
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(vertical: 14 * _s),
+                  hintText: '从这一句开始……',
+                  hintStyle: TextStyle(
+                    color: _palette.faint.withValues(alpha: 0.7),
+                    fontSize: _prefs.fontSize,
+                    height: _prefs.lineHeight,
+                  ),
+                ),
+                  ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    ),
+    if (_findOpen) _findPanel(),
+    if (_showNames && _wide) _nameStrip(),
+    if (_wide && _panel != null) _panelBody(),
+    AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      alignment: Alignment.bottomCenter,
+      child: (_immersive || _reading)
+          ? const SizedBox(width: double.infinity)
+          : (_wide
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_widePunctOpen) _bottomBar(),
+                    _wideStatusBar(),
+                  ],
+                )
+              : _bottomBar()),
+    ),
+  ],
+    );
+  }
+
+
+  // ---------------- 宽屏工作区（桌面 / 横屏大平板） ----------------
+
+  Widget _wideWorkspace() {
+    final screenW = MediaQuery.sizeOf(context).width;
+    final leftW = screenW < 1400 ? 196.0 : 210.0;
+    final rightW = screenW < 1400 ? 236.0 : 260.0;
+    return Row(
+      children: [
+        if (_wideLeftOpen) SizedBox(width: leftW, child: _wideLeftRail()),
+        Expanded(
+          child: Stack(
+            children: [
+              _centerColumn(),
+              Positioned(
+                left: 0,
+                bottom: 36 * _s,
+                child: _railToggle(
+                  icon: _wideLeftOpen ? Icons.chevron_left : Icons.chevron_right,
+                  tip: _wideLeftOpen ? '收起目录' : '展开目录',
+                  onTap: () => setState(() => _wideLeftOpen = !_wideLeftOpen),
+                ),
+              ),
+              Positioned(
+                right: 0,
+                bottom: 36 * _s,
+                child: _railToggle(
+                  icon: _wideRightOpen ? Icons.chevron_right : Icons.chevron_left,
+                  tip: _wideRightOpen ? '收起功能' : '展开功能',
+                  onTap: () => setState(() => _wideRightOpen = !_wideRightOpen),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_wideRightOpen) SizedBox(width: rightW, child: _wideRightRail()),
+      ],
+    );
+  }
+
+  Widget _railToggle({
+    required IconData icon,
+    required String tip,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            color: _palette.uiBar,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: _palette.divider, width: 0.7),
+          ),
+          child: Center(child: Icon(icon, size: 16, color: _palette.faint)),
+        ),
+      ),
+    );
+  }
+
+  Widget _wideToolIcon({
+    required IconData icon,
+    required String tip,
+    required VoidCallback onTap,
+    bool active = false,
+    double size = 18,
+    double? scale,
+  }) {
+    final k = scale ?? _s;
+    return Tooltip(
+      message: tip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(7),
+        child: SizedBox(
+          width: 34 * k,
+          height: 34 * k,
+          child: Center(
+            child: Icon(
+              icon,
+              size: size * k,
+              color: active ? _toolActive : _palette.text.withValues(alpha: 0.85),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _wideDropdown<T>({
+    required T value,
+    required List<DropdownMenuItem<T>> items,
+    required ValueChanged<T?> onChanged,
+    required double width,
+  }) {
+    return SizedBox(
+      width: width * _s,
+      height: 34 * _s,
+      child: DropdownButton<T>(
+        value: value,
+        items: items,
+        onChanged: onChanged,
+        isExpanded: true,
+        isDense: true,
+        underline: const SizedBox(),
+        iconSize: 15 * _s,
+        dropdownColor: _palette.uiBar,
+        borderRadius: BorderRadius.circular(8),
+        style: TextStyle(fontSize: 13, color: _palette.text),
+        padding: EdgeInsets.symmetric(horizontal: 7 * _s),
+      ),
+    );
+  }
+
+  Widget _wideTopBar() {
+    final sel = _controller.selection;
+    final hasSel = sel.isValid && !sel.isCollapsed;
+    final fontOptions = <String, String>{
+      '': 'PuHuiTi',
+      for (final f in kBuiltInFonts) f.$2: f.$1,
+      for (final f in _prefs.importedFonts)
+        '${f['family']}': '${f['name']}',
+    };
+    final fontValue = fontOptions.containsKey(_prefs.fontFamily) ? _prefs.fontFamily : '';
+    final sizeOptions = [10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48];
+    final sizeValue = sizeOptions.contains(_prefs.fontSize.round())
+        ? _prefs.fontSize.round()
+        : 18;
+    final lineOptions = [1.2, 1.4, 1.6, 1.8, 1.9, 2.0, 2.2, 2.4, 2.6, 2.8, 3.0];
+    final lineValue = lineOptions.contains(_prefs.lineHeight) ? _prefs.lineHeight : 1.9;
+
+    Widget sep() => Container(
+          width: 0.7,
+          height: 20 * _s,
+          color: _palette.divider,
+          margin: EdgeInsets.symmetric(horizontal: 5 * _s),
+        );
+
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(horizontal: 8 * _s, vertical: 5 * _s),
+      decoration: BoxDecoration(
+        color: _palette.uiBar,
+        border: Border(bottom: BorderSide(color: _palette.divider, width: 0.7)),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: SizedBox(
+          height: 36 * _s,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _wideToolIcon(
+                icon: Icons.arrow_back_ios_new,
+                tip: '返回（有修改会提示保存）',
+                size: 17,
+                onTap: _close,
+              ),
+              sep(),
+              _wideDropdown<String>(
+                value: fontValue,
+                width: 92,
+                items: [
+                  for (final e in fontOptions.entries)
+                    DropdownMenuItem(value: e.key, child: Text(e.value)),
+                ],
+                onChanged: (v) {
+                  if (v != null) _updatePrefs((p) => p.fontFamily = v);
+                },
+              ),
+              SizedBox(width: 4 * _s),
+              _wideDropdown<int>(
+                value: sizeValue,
+                width: 56,
+                items: [
+                  for (final v in sizeOptions)
+                    DropdownMenuItem(value: v, child: Text('$v')),
+                ],
+                onChanged: (v) {
+                  if (v != null) _updatePrefs((p) => p.fontSize = v.toDouble());
+                },
+              ),
+              SizedBox(width: 4 * _s),
+              _wideDropdown<double>(
+                value: lineValue,
+                width: 78,
+                items: [
+                  for (final v in lineOptions)
+                    DropdownMenuItem(value: v, child: Text('${v.toStringAsFixed(1)}倍行距')),
+                ],
+                onChanged: (v) {
+                  if (v != null) _updatePrefs((p) => p.lineHeight = v);
+                },
+              ),
+              sep(),
+              _wideToolIcon(
+                icon: Icons.format_bold,
+                tip: '加粗',
+                active: hasSel && hasStyleAt(_styles, sel.start, sel.end, RichStyle.bold),
+                onTap: () => _applyRich(RichStyle.bold),
+              ),
+              _wideToolIcon(
+                icon: Icons.format_italic,
+                tip: '斜体',
+                active: hasSel && hasStyleAt(_styles, sel.start, sel.end, RichStyle.italic),
+                onTap: () => _applyRich(RichStyle.italic),
+              ),
+              _wideToolIcon(
+                icon: Icons.format_underlined,
+                tip: '下划线',
+                active: hasSel && hasStyleAt(_styles, sel.start, sel.end, RichStyle.underline),
+                onTap: () => _applyRich(RichStyle.underline),
+              ),
+              sep(),
+              _wideToolIcon(
+                icon: Icons.format_align_left,
+                tip: '左对齐',
+                active: _prefs.textAlign == 'left',
+                onTap: () => _updatePrefs((p) => p.textAlign = 'left'),
+              ),
+              _wideToolIcon(
+                icon: Icons.format_align_center,
+                tip: '居中',
+                active: _prefs.textAlign == 'center',
+                onTap: () => _updatePrefs((p) => p.textAlign = 'center'),
+              ),
+              _wideToolIcon(
+                icon: Icons.format_align_right,
+                tip: '右对齐',
+                active: _prefs.textAlign == 'right',
+                onTap: () => _updatePrefs((p) => p.textAlign = 'right'),
+              ),
+              sep(),
+              _wideToolIcon(
+                icon: Icons.search,
+                tip: '查找替换（Ctrl+F）',
+                onTap: _openFind,
+              ),
+              _wideToolIcon(
+                icon: Icons.person_add_alt_1_outlined,
+                tip: '插入名称',
+                active: _showNames,
+                onTap: _toggleNames,
+              ),
+              _wideToolIcon(
+                icon: Icons.undo,
+                tip: '撤销',
+                onTap: () {
+                  _undo.undo();
+                  _focus.requestFocus();
+                },
+              ),
+              _wideToolIcon(
+                icon: Icons.redo,
+                tip: '重做',
+                onTap: () {
+                  _undo.redo();
+                  _focus.requestFocus();
+                },
+              ),
+              _wideToolIcon(
+                icon: Icons.format_list_bulleted,
+                tip: '一键排版',
+                onTap: _reformat,
+              ),
+              _wideToolIcon(
+                icon: Icons.settings_ethernet,
+                tip: '标点工具条',
+                active: _widePunctOpen,
+                onTap: () => setState(() => _widePunctOpen = !_widePunctOpen),
+              ),
+              sep(),
+              _wideToolIcon(
+                icon: _prefs.theme == EditorPalette.night.id
+                    ? Icons.light_mode_outlined
+                    : Icons.dark_mode_outlined,
+                tip: '夜间 / 日间',
+                onTap: _toggleTheme,
+              ),
+              _wideToolIcon(
+                icon: Icons.save_outlined,
+                tip: '保存',
+                active: _dirty,
+                onTap: _manualSave,
+              ),
+              _wideToolIcon(
+                icon: Icons.more_horiz,
+                tip: '更多',
+                onTap: _openMoreSheet,
+              ),
+              SizedBox(width: 10 * _s),
+              _wordPill(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _wideRailButton(IconData icon, String label, VoidCallback onTap) {
+    return Tooltip(
+      message: label,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          height: 34 * _railS,
+          decoration: BoxDecoration(
+            color: _palette.text,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                color: _palette.bg,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _wideLeftRail() {
+    final book = _book;
+    return MediaQuery(
+      data: MediaQuery.of(context).copyWith(
+        textScaler: TextScaler.linear(_scaler.scale(1.0) / _s * _railS),
+      ),
+      child: Container(
+      decoration: BoxDecoration(
+        color: _palette.uiBar,
+        border: Border(right: BorderSide(color: _palette.divider, width: 0.7)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(10, 8, 10, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _wideRailButton(Icons.library_add_outlined, '新建卷', _newVolumeFromEditor),
+                ),
+                SizedBox(width: 6),
+                Expanded(
+                  child: _wideRailButton(Icons.add_circle_outline, '新建章', _newChapterFromEditor),
+                ),
+              ],
+            ),
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              _wideToolIcon(
+                  icon: Icons.arrow_circle_down_outlined,
+                  tip: '导入章节',
+                  scale: _railS,
+                  onTap: _importChapterFromEditor),
+              _wideToolIcon(
+                  icon: Icons.delete_outline,
+                  tip: '回收站',
+                  scale: _railS,
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const TrashPage()),
+                  )),
+              _wideToolIcon(icon: Icons.sync, tip: '同步', scale: _railS, onTap: _syncFromEditor),
+              _wideToolIcon(
+                  icon: Icons.info_outlined,
+                  tip: '作品信息',
+                  scale: _railS,
+                  onTap: book == null
+                      ? () {}
+                      : () => Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => BookInfoPage(book: book)),
+                          )),
+            ],
+          ),
+          Divider(height: 0.7, color: _palette.divider),
+          SizedBox(
+            height: 38 * _s,
+            child: Row(
+              children: [
+                Expanded(child: FittedBox(fit: BoxFit.scaleDown, child: _sortTab('custom', '自定义'))),
+                _sortDivider(),
+                Expanded(child: FittedBox(fit: BoxFit.scaleDown, child: _sortTab('created', '创建时间'))),
+                _sortDivider(),
+                Expanded(child: FittedBox(fit: BoxFit.scaleDown, child: _sortTab('name', '名称'))),
+              ],
+            ),
+          ),
+          Divider(height: 0.7, color: _palette.divider),
+          Expanded(
+            child: book == null
+                ? const SizedBox()
+                : ListView(
+                    padding: const EdgeInsets.only(bottom: 24),
+                    children: [
+                      for (final v in book.volumes) ...[
+                        _volumeTile(v),
+                        if (!_collapsedVolumes.contains(v.id))
+                          for (final c in _sortedChapters(v.chapters)) _catalogTile(c),
+                      ],
+                    ],
+                  ),
+          ),
+        ],
+      ),
+      ),
+    );
+  }
+
+  Future<void> _newVolumeFromEditor() async {
+    final state = _state;
+    final book = _book;
+    if (state == null || book == null) return;
+    final suggested = '第${cnNum(book.volumes.length + 1)}卷';
+    final name = await promptText(context, title: '新增卷', initial: suggested, hint: suggested);
+    if (name == null) return;
+    final v = state.addVolume(book.id, name.trim().isEmpty ? suggested : name.trim());
+    if (!mounted) return;
+    setState(() => _book = state.bookById(book.id));
+    toast(context, '已新建「${v.title}」');
+  }
+
+  Future<void> _syncFromEditor() async {
+    final state = _state;
+    if (state == null) return;
+    if (!state.sync.configured) {
+      toast(context, '同步未开启，请到「设置」里配置');
+      return;
+    }
+    await _flush(force: true);
+    if (!mounted) return;
+    await state.autoSync();
+    if (!mounted) return;
+    toast(context, '同步检查完成');
+  }
+
+  Widget _wideRightRail() {
+    return MediaQuery(
+      data: MediaQuery.of(context).copyWith(
+        textScaler: TextScaler.linear(_scaler.scale(1.0) / _s * _railS),
+      ),
+      child: _wideRightRailBody(),
+    );
+  }
+
+  Widget _wideRightRailBody() {
+    // 与窄屏「功能」快捷条一一对应，并补上资料速查
+    final items = <({IconData icon, String label, VoidCallback onTap})>[
+      (icon: Icons.psychology_alt_outlined, label: '生成器', onTap: () {
+        showGeneratorMenu(context, onInsert: (text) => _insertRaw(text));
+      }),
+      (icon: Icons.edit_outlined, label: '灵感随笔', onTap: _openNotesSheet),
+      (icon: Icons.history, label: '时光机', onTap: _openHistory),
+      (icon: Icons.find_replace, label: '查找替换', onTap: _openFind),
+      (icon: Icons.article_outlined, label: '排版设置', onTap: _openLayoutSettings),
+      (icon: Icons.content_copy, label: '复制标题', onTap: _copyTitle),
+      (icon: Icons.content_copy_outlined, label: '复制正文', onTap: _copyBody),
+      (icon: Icons.manage_search, label: '敏感词检测', onTap: _openSensitive),
+      (icon: Icons.menu_book_outlined, label: '资料速查', onTap: _openReference),
+    ];
+    return Container(
+      decoration: BoxDecoration(
+        color: _palette.uiBar,
+        border: Border(left: BorderSide(color: _palette.divider, width: 0.7)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(12, 10, 12, 8),
+            child: Text('功能',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _palette.text)),
+          ),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: 10),
+            child: GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 5,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+              ),
+              itemCount: items.length,
+              itemBuilder: (_, i) {
+                final item = items[i];
+                return Tooltip(
+                  message: item.label,
+                  child: InkWell(
+                    onTap: item.onTap,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: _palette.bg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: _palette.divider, width: 0.7),
+                      ),
+                      child: Center(
+                        child: Icon(item.icon, size: 20 * _railS, color: _palette.text),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          Divider(height: 16, color: _palette.divider),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                Text('实时统计',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _palette.text)),
+                const Spacer(),
+                InkWell(
+                  onTap: () => _updatePrefs((p) => p.showStats = !p.showStats),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 4),
+                    child: Text(
+                      _prefs.showStats ? '隐藏' : '显示',
+                      style: TextStyle(fontSize: 11, color: _palette.faint),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_prefs.showStats)
+            Padding(
+              padding: EdgeInsets.fromLTRB(10, 6, 10, 10),
+              child: _WideStatsCard(
+                palette: _palette,
+                supplier: () {
+                  final words = (_words - _baseWords).clamp(0, 1 << 30);
+                  return (
+                    words: words,
+                    speed: _activeSeconds > 0 ? words * 60.0 / _activeSeconds : 0.0,
+                    active: _activeSeconds,
+                    idle: _idleSeconds,
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _wideStatusBar() {
+    final state = _state;
+    final total = state?.books.fold<int>(0, (s, b) => s + b.words) ?? 0;
+    final rec = state?.syncHistory.records.firstOrNull;
+    final syncText = rec == null
+        ? '未同步'
+        : '${rec.ok ? '同步成功' : '同步失败'} ${rec.at.toString().substring(0, 19).replaceAll('T', ' ')}';
+    return Container(
+      width: double.infinity,
+      height: 28 * _s,
+      padding: EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: _palette.uiBar,
+        border: Border(top: BorderSide(color: _palette.divider, width: 0.7)),
+      ),
+      child: Row(
+        children: [
+          Text('全书 $total 字 · 本章 $_words 字',
+              style: TextStyle(fontSize: 11, color: _palette.faint)),
+          const Spacer(),
+          Text(syncText, style: TextStyle(fontSize: 11, color: _palette.faint)),
+        ],
       ),
     );
   }
@@ -535,9 +1194,9 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   Widget _topBar() {
     final compact = MediaQuery.sizeOf(context).width < 520;
-    final box = compact ? 34.0 : 42.0;
+    final box = (compact ? 34.0 : 42.0) * _s;
     return Container(
-      padding: const EdgeInsets.fromLTRB(8, 6, 10, 6),
+      padding: EdgeInsets.fromLTRB(8 * _s, 6 * _s, 10 * _s, 6 * _s),
       decoration: BoxDecoration(
         color: _palette.uiBar,
         border: Border(bottom: BorderSide(color: _palette.divider, width: 0.7)),
@@ -574,7 +1233,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             child: _featureGridIcon(),
             box: box,
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: 12 * _s),
           _wordPill(),
           const Spacer(),
           _topIcon(
@@ -629,8 +1288,13 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         customBorder: const CircleBorder(),
         child: SizedBox(
           width: box,
-          height: 40,
-          child: Center(child: child ?? Icon(icon, size: size, color: color)),
+          height: 40 * _s,
+          child: Center(
+            child: Transform.scale(
+              scale: _s,
+              child: child ?? Icon(icon, size: size, color: color),
+            ),
+          ),
         ),
       ),
     );
@@ -708,10 +1372,10 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     return Tooltip(
       message: status,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+        padding: EdgeInsets.symmetric(horizontal: 9 * _s, vertical: 3 * _s),
         decoration: BoxDecoration(
           color: _toolActive,
-          borderRadius: BorderRadius.circular(11),
+          borderRadius: BorderRadius.circular(11 * _s),
         ),
         child: Text(
           '${groupDigits(_words)}字',
@@ -762,7 +1426,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: SizedBox(
-                  height: 44,
+                  height: 44 * _s,
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -847,10 +1511,13 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       child: InkWell(
         onTap: onTap,
         child: SizedBox(
-          width: 38,
-          height: 44,
+          width: 38 * _s,
+          height: 44 * _s,
           child: Center(
-            child: child ?? Icon(icon, size: iconSize, color: _toolInk(active)),
+            child: Transform.scale(
+              scale: _s,
+              child: child ?? Icon(icon, size: iconSize, color: _toolInk(active)),
+            ),
           ),
         ),
       ),
@@ -918,7 +1585,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   Widget _nameStrip() {
     final names = _state?.prefs.quickNames ?? const <QuickName>[];
     return Container(
-      height: 46,
+      height: 46 * _s,
       decoration: BoxDecoration(
         color: _palette.uiBar,
         border: Border(
@@ -932,11 +1599,12 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             message: '添加快捷名称',
             child: InkWell(
               onTap: _addQuickName,
-              child: const SizedBox(
-                width: 42,
-                height: 46,
+              child: SizedBox(
+                width: 42 * _s,
+                height: 46 * _s,
                 child: Center(
-                  child: Icon(Icons.add_circle_outline, size: 22, color: AppColors.inkSoft),
+                  child: Icon(Icons.add_circle_outline,
+                      size: 22 * _s, color: AppColors.inkSoft),
                 ),
               ),
             ),
@@ -969,11 +1637,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             message: '管理快捷名称',
             child: InkWell(
               onTap: _openQuickNames,
-              child: const SizedBox(
-                width: 36,
-                height: 46,
+              child: SizedBox(
+                width: 36 * _s,
+                height: 46 * _s,
                 child: Center(
-                  child: Icon(Icons.more_vert, size: 19, color: AppColors.inkSoft),
+                  child: Icon(Icons.more_vert, size: 19 * _s, color: AppColors.inkSoft),
                 ),
               ),
             ),
@@ -996,8 +1664,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       onTap: () => _togglePanel(index),
       child: Container(
         padding: EdgeInsets.symmetric(
-          horizontal: MediaQuery.sizeOf(context).width < 430 ? 7 : 13,
-          vertical: 8,
+          horizontal: (MediaQuery.sizeOf(context).width < 430 ? 7 : 13) * _s,
+          vertical: 8 * _s,
         ),
         decoration: BoxDecoration(
           color: active ? _palette.divider.withValues(alpha: 0.35) : Colors.transparent,
@@ -1036,8 +1704,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         _focus.requestFocus();
       },
       child: SizedBox(
-        width: MediaQuery.sizeOf(context).width < 430 ? 27 : 31,
-        height: 44,
+        width: (MediaQuery.sizeOf(context).width < 430 ? 27 : 31) * _s,
+        height: 44 * _s,
         child: Center(
           child: Text(chars,
               style: TextStyle(
@@ -1050,15 +1718,17 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   }
 
   Widget _panelBody() {
+    final screenH = MediaQuery.sizeOf(context).height;
+    final maxH = (330 * _s) < screenH * 0.48 ? 330 * _s : screenH * 0.48;
     return Container(
       width: double.infinity,
-      constraints: const BoxConstraints(maxHeight: 330),
+      constraints: BoxConstraints(maxHeight: maxH),
       decoration: BoxDecoration(
         color: _palette.uiBar,
         border: Border(bottom: BorderSide(color: _palette.divider, width: 0.7)),
       ),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        padding: EdgeInsets.fromLTRB(12 * _s, 10 * _s, 12 * _s, 12 * _s),
         child: switch (_panel) {
           0 => _stylePanel(),
           1 => _fontPanel(),
@@ -1072,7 +1742,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   Widget _card({required Widget child, EdgeInsets? padding}) {
     return Container(
       width: double.infinity,
-      padding: padding ?? const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
+      padding: padding ?? EdgeInsets.symmetric(vertical: 4 * _s, horizontal: 10 * _s),
       decoration: BoxDecoration(
         color: _palette.bg,
         borderRadius: BorderRadius.circular(8),
@@ -1093,7 +1763,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       child: InkWell(
         onTap: () => _applyRich(style),
         child: Container(
-          height: 48,
+          height: 48 * _s,
           alignment: Alignment.center,
           color: on ? _palette.caret.withValues(alpha: 0.10) : Colors.transparent,
           child: Text(
@@ -1157,7 +1827,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                 child: InkWell(
                   onTap: _insertDivider,
                   child: SizedBox(
-                    height: 48,
+                    height: 48 * _s,
                     child: Center(
                       child: _dividerIcon(_palette.text.withValues(alpha: 0.8)),
                     ),
@@ -1177,7 +1847,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               const Spacer(),
               _miniIcon(Icons.remove, () => _applySizeDelta(-1)),
               SizedBox(
-                width: 30,
+                width: 30 * _s,
                 child: Text(
                   '${_prefs.fontSize.round()}',
                   textAlign: TextAlign.center,
@@ -1198,7 +1868,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                 if (row > 0)
                   Divider(height: 1, thickness: 0.7, color: _palette.divider),
                 Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  padding: EdgeInsets.symmetric(vertical: 8 * _s),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -1207,8 +1877,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                           onTap: () => _applyColor(c),
                           customBorder: const CircleBorder(),
                           child: Container(
-                            width: 28,
-                            height: 28,
+                            width: 28 * _s,
+                            height: 28 * _s,
                             decoration: BoxDecoration(
                               color: c,
                               shape: BoxShape.circle,
@@ -1217,7 +1887,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                             child: c.toARGB32() == _colorMark.toARGB32()
                                 ? Icon(
                                     Icons.check,
-                                    size: 15,
+                                    size: 15 * _s,
                                     color: c.computeLuminance() > 0.55
                                         ? Colors.black54
                                         : Colors.white,
@@ -1255,8 +1925,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       onTap: onTap,
       customBorder: const CircleBorder(),
       child: Padding(
-        padding: const EdgeInsets.all(7),
-        child: Icon(icon, size: 17, color: _palette.text),
+        padding: EdgeInsets.all(7 * _s),
+        child: Icon(icon, size: 17 * _s, color: _palette.text),
       ),
     );
   }
@@ -1267,11 +1937,11 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
       child: InkWell(
         onTap: () => _updatePrefs((p) => p.textAlign = value),
         child: Container(
-          height: 46,
+          height: 46 * _s,
           alignment: Alignment.center,
           child: Icon(
             icon,
-            size: 20,
+            size: 20 * _s,
             color: on ? _palette.caret : _palette.text.withValues(alpha: 0.8),
           ),
         ),
@@ -1287,7 +1957,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           InkWell(
             onTap: () => _updatePrefs((p) => p.fontFamily = '${f['family']}'),
             child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+              padding: EdgeInsets.symmetric(vertical: 10 * _s, horizontal: 4 * _s),
               decoration: BoxDecoration(
                 border: Border(bottom: BorderSide(color: _palette.divider, width: 0.5)),
               ),
@@ -1303,7 +1973,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                   ),
                   const Spacer(),
                   if (_prefs.fontFamily == f['family'])
-                    Icon(Icons.check, size: 20, color: _palette.text),
+                    Icon(Icons.check, size: 20 * _s, color: _palette.text),
                 ],
               ),
             ),
@@ -1313,7 +1983,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           InkWell(
             onTap: () => _updatePrefs((p) => p.fontFamily = f.$2),
             child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+              padding: EdgeInsets.symmetric(vertical: 10 * _s, horizontal: 4 * _s),
               decoration: BoxDecoration(
                 border: Border(bottom: BorderSide(color: _palette.divider, width: 0.5)),
               ),
@@ -1329,7 +1999,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                   ),
                   const Spacer(),
                   if ((_prefs.fontFamily.isEmpty ? 'PuHuiTi' : _prefs.fontFamily) == f.$2)
-                    Icon(Icons.check, size: 20, color: _palette.text),
+                    Icon(Icons.check, size: 20 * _s, color: _palette.text),
                 ],
               ),
             ),
@@ -1366,13 +2036,13 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               child: _card(
                 padding: EdgeInsets.zero,
                 child: SizedBox(
-                  height: 46,
+                  height: 46 * _s,
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       _miniIcon(Icons.remove, () => _bumpLineHeight(-0.1)),
                       SizedBox(
-                        width: 34,
+                        width: 34 * _s,
                         child: Text(
                           _prefs.lineHeight.toStringAsFixed(1),
                           textAlign: TextAlign.center,
@@ -1429,7 +2099,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         InkWell(
           onTap: () => toast(context, '稿费设置暂未开放'),
           child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+            padding: EdgeInsets.symmetric(vertical: 12 * _s, horizontal: 4 * _s),
             decoration: BoxDecoration(
               border: Border(bottom: BorderSide(color: _palette.divider, width: 0.5)),
             ),
@@ -1521,17 +2191,17 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   Widget _sep() => Container(
         width: 0.7,
-        height: 18,
+        height: 18 * _s,
         color: _palette.divider,
-        margin: const EdgeInsets.symmetric(horizontal: 4),
+        margin: EdgeInsets.symmetric(horizontal: 4 * _s),
       );
 
   // ---------------- 专注模式 ----------------
 
   Widget _immersiveExit() {
     return Positioned(
-      top: 10,
-      right: 12,
+      top: 10 * _s,
+      right: 12 * _s,
       child: AnimatedOpacity(
         duration: const Duration(milliseconds: 200),
         opacity: 0.32,
@@ -1541,17 +2211,17 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             borderRadius: BorderRadius.circular(20),
             onTap: () => setState(() => _immersive = false),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              padding: EdgeInsets.symmetric(horizontal: 12 * _s, vertical: 7 * _s),
               decoration: BoxDecoration(
                 color: _palette.uiBar.withValues(alpha: 0.9),
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(20 * _s),
                 border: Border.all(color: _palette.divider, width: 0.7),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.close_fullscreen, size: 14, color: _palette.faint),
-                  const SizedBox(width: 5),
+                  Icon(Icons.close_fullscreen, size: 14 * _s, color: _palette.faint),
+                  SizedBox(width: 5 * _s),
                   Text('退出专注', style: TextStyle(fontSize: 11, color: _palette.faint)),
                 ],
               ),
@@ -1568,7 +2238,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     final book = _book;
     return Drawer(
       backgroundColor: AppColors.paper,
-      width: 250,
+      width: 250 * _s,
       child: SafeArea(
         child: book == null
             ? const SizedBox()
@@ -1576,7 +2246,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   SizedBox(
-                    height: 46,
+                    height: 46 * _s,
                     child: Row(
                       children: [
                         _sortTab('custom', '自定义'),
@@ -1711,175 +2381,6 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     );
   }
 
-  // ---------------- 抽屉：资料速查 ----------------
-
-  Widget _referenceDrawer() {
-    final extras = _extras;
-    return Drawer(
-      backgroundColor: AppColors.paper,
-      width: 320,
-      child: SafeArea(
-        child: DefaultTabController(
-          length: 4,
-          child: Column(
-            children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(18, 18, 18, 6),
-                child: Row(
-                  children: [
-                    Icon(Icons.menu_book_outlined, size: 17, color: AppColors.accent),
-                    SizedBox(width: 6),
-                    Text('资料速查',
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                  ],
-                ),
-              ),
-              const TabBar(
-                labelColor: AppColors.accent,
-                unselectedLabelColor: AppColors.inkSoft,
-                indicatorColor: AppColors.accent,
-                indicatorSize: TabBarIndicatorSize.label,
-                labelStyle: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                unselectedLabelStyle: TextStyle(fontSize: 12.5),
-                tabs: [
-                  Tab(text: '人物'),
-                  Tab(text: '设定'),
-                  Tab(text: '大纲'),
-                  Tab(text: '随笔'),
-                ],
-              ),
-              Expanded(
-                child: extras == null
-                    ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                    : TabBarView(
-                        children: [
-                          _refList(
-                            count: extras.characters.length,
-                            empty: '还没有人物卡',
-                            builder: (i) {
-                              final c = extras.characters[i];
-                              final detail = [
-                                c.role,
-                                c.age,
-                                c.personality,
-                                c.background,
-                                c.relations,
-                              ].where((e) => e.trim().isNotEmpty).join(' · ');
-                              return _refTile(c.name, detail);
-                            },
-                          ),
-                          _refList(
-                            count: extras.world.length,
-                            empty: '还没有设定',
-                            builder: (i) {
-                              final w = extras.world[i];
-                              return _refTile(w.title, '${w.category} · ${w.content}');
-                            },
-                          ),
-                          _refList(
-                            count: extras.outline.length,
-                            empty: '还没有大纲',
-                            builder: (i) {
-                              final o = extras.outline[i];
-                              return _refTile(
-                                o.title,
-                                [
-                                  if (o.done) '已完成',
-                                  if (o.content.trim().isNotEmpty) o.content,
-                                ].join(' · '),
-                              );
-                            },
-                          ),
-                          _refList(
-                            count: extras.notes.length,
-                            empty: '还没有随笔，去作品页记一条',
-                            builder: (i) {
-                              final n = extras.notes[i];
-                              return _refTile(
-                                n.preview,
-                                n.tags.isEmpty ? '点一下插入正文' : '${n.tags.join(' · ')} · 点一下插入正文',
-                                onTap: () => _insertNote(n.text),
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _refList({
-    required int count,
-    required String empty,
-    required Widget Function(int index) builder,
-  }) {
-    if (count == 0) {
-      return Center(
-        child: Text(empty, style: const TextStyle(fontSize: 12.5, color: AppColors.inkSoft)),
-      );
-    }
-    return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-      itemCount: count,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (_, i) => builder(i),
-    );
-  }
-
-  Widget _refTile(String title, String detail, {VoidCallback? onTap}) {
-    final body = Container(
-      padding: const EdgeInsets.all(11),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: AppColors.line, width: 0.7),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-          if (detail.trim().isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(detail,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11.5, height: 1.55, color: AppColors.inkSoft)),
-          ],
-        ],
-      ),
-    );
-    if (onTap == null) return body;
-    return InkWell(
-      borderRadius: BorderRadius.circular(9),
-      onTap: onTap,
-      child: body,
-    );
-  }
-
-  /// 把一条随笔按正文格式插到光标处（两个全角缩进 + 换行）。
-  void _insertNote(String text) {
-    final raw = _controller.text;
-    final sel = _controller.selection;
-    final start = sel.isValid ? sel.start : raw.length;
-    final end = sel.isValid ? sel.end : raw.length;
-    final prefix = start > 0 && !raw.substring(0, start).endsWith('\n') ? '\n' : '';
-    final insert = '$prefix　　${text.replaceAll('\n', '\n　　')}\n';
-    _controller.value = TextEditingValue(
-      text: raw.replaceRange(start, end, insert),
-      selection: TextSelection.collapsed(offset: start + insert.length),
-    );
-    Navigator.of(context).maybePop();
-    _focus.requestFocus();
-    toast(context, '已插入随笔');
-  }
-
   // ---------------- 查找替换 ----------------
 
   void _openFind() {
@@ -1932,7 +2433,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     final hasQuery = _findController.text.isNotEmpty;
     return Container(
       color: _palette.uiBar,
-      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      padding: EdgeInsets.fromLTRB(12 * _s, 8 * _s, 8 * _s, 8 * _s),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1940,7 +2441,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             children: [
               Expanded(
                 child: SizedBox(
-                  height: 34,
+                  height: 34 * _s,
                   child: TextField(
                     controller: _findController,
                     autofocus: true,
@@ -1966,25 +2467,25 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
                 ),
               IconButton(
                 onPressed: () => _gotoHit(-1),
-                icon: Icon(Icons.keyboard_arrow_up, size: 20, color: _palette.text),
+                icon: Icon(Icons.keyboard_arrow_up, size: 20 * _s, color: _palette.text),
                 tooltip: '上一个',
                 visualDensity: VisualDensity.compact,
               ),
               IconButton(
                 onPressed: () => _gotoHit(1),
-                icon: Icon(Icons.keyboard_arrow_down, size: 20, color: _palette.text),
+                icon: Icon(Icons.keyboard_arrow_down, size: 20 * _s, color: _palette.text),
                 tooltip: '下一个',
                 visualDensity: VisualDensity.compact,
               ),
               IconButton(
                 onPressed: () => setState(() => _replaceVisible = !_replaceVisible),
-                icon: Icon(Icons.find_replace, size: 18, color: _palette.text),
+                icon: Icon(Icons.find_replace, size: 18 * _s, color: _palette.text),
                 tooltip: '替换',
                 visualDensity: VisualDensity.compact,
               ),
               IconButton(
                 onPressed: () => setState(() => _findOpen = false),
-                icon: Icon(Icons.close, size: 18, color: _palette.text),
+                icon: Icon(Icons.close, size: 18 * _s, color: _palette.text),
                 visualDensity: VisualDensity.compact,
               ),
             ],
@@ -1995,7 +2496,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
               children: [
                 Expanded(
                   child: SizedBox(
-                    height: 34,
+                    height: 34 * _s,
                     child: TextField(
                       controller: _replaceController,
                       style: TextStyle(fontSize: 13, color: _palette.text),
@@ -2696,17 +3197,27 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
     toast(context, '词表已更新（${state.sensitiveWords.length} 个）');
   }
 
+  /// 打开只读资料速查（文件夹层次与人物 / 设定页一致）。
+  void _openReference() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ReferenceViewerPage(bookId: widget.bookId),
+      ),
+    );
+  }
+
   // ---------------- 快捷工具条 ----------------
 
   Widget _featureStrip() {
     final width = MediaQuery.sizeOf(context).width;
-    final cell = width / 6;
+    // 平板上一行直接摆下全部 8 个入口
+    final cell = width / (width >= 760 ? 8 : 6);
     return Container(
-      height: 74,
+      height: 74 * _s,
       color: _palette.uiBar,
       child: ListView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: EdgeInsets.symmetric(vertical: 8 * _s),
         children: [
           _featureItem(cell, Icons.psychology_alt_outlined, '生成器', () {
             showGeneratorMenu(context, onInsert: (text) => _insertRaw(text));
@@ -2718,6 +3229,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
           _featureItem(cell, Icons.content_copy_outlined, '复制标题', _copyTitle),
           _featureItem(cell, Icons.content_copy_outlined, '复制正文', _copyBody),
           _featureItem(cell, Icons.manage_search, '敏感词检测', _openSensitive),
+          _featureItem(cell, Icons.menu_book_outlined, '资料速查', _openReference),
         ],
       ),
     );
@@ -2731,8 +3243,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 24, color: _palette.text),
-            const SizedBox(height: 6),
+            Icon(icon, size: 24 * _s, color: _palette.text),
+            SizedBox(height: 6 * _s),
             Text(
               label,
               maxLines: 1,
@@ -2760,7 +3272,7 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
   Widget _chapterHeader() {
     final volume = _volumeOfChapter();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(2, 10, 2, 4),
+      padding: EdgeInsets.fromLTRB(2 * _s, 10 * _s, 2 * _s, 4 * _s),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2915,8 +3427,8 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
 
   Widget _readingExit() {
     return Positioned(
-      top: 12,
-      right: 12,
+      top: 12 * _s,
+      right: 12 * _s,
       child: AnimatedOpacity(
         duration: const Duration(milliseconds: 200),
         opacity: widget.readingExitPops ? 0.85 : 0.35,
@@ -2930,10 +3442,10 @@ class _EditorPageState extends State<EditorPage> with WidgetsBindingObserver {
             }
           },
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            padding: EdgeInsets.symmetric(horizontal: 12 * _s, vertical: 7 * _s),
             decoration: BoxDecoration(
               color: _palette.uiBar,
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(18 * _s),
               border: Border.all(color: _palette.divider, width: 0.7),
             ),
             child: Text(widget.readingExitLabel ?? '退出阅读',
@@ -3683,6 +4195,101 @@ class _QuickNameEditPageState extends State<_QuickNameEditPage> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+String _hhmmss(int sec) {
+  final h = sec ~/ 3600;
+  final m = (sec % 3600) ~/ 60;
+  final s = sec % 60;
+  return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+}
+
+Widget _wideStatTile(String label, String value, EditorPalette palette) {
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+    decoration: BoxDecoration(
+      color: palette.bg,
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: palette.divider, width: 0.6),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 10.5, color: palette.faint)),
+        const SizedBox(height: 2),
+        Text(value,
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: palette.text)),
+      ],
+    ),
+  );
+}
+
+class _WideStatsCard extends StatefulWidget {
+  const _WideStatsCard({required this.palette, required this.supplier});
+
+  final EditorPalette palette;
+  final ({int words, double speed, int active, int idle}) Function() supplier;
+
+  @override
+  State<_WideStatsCard> createState() => _WideStatsCardState();
+}
+
+class _WideStatsCardState extends State<_WideStatsCard> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.supplier();
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: widget.palette.bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: widget.palette.divider, width: 0.7),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                  child: _wideStatTile('本次字数', '${s.words}', widget.palette)),
+              const SizedBox(width: 8),
+              Expanded(
+                  child: _wideStatTile('输入速度（字/分）', '${s.speed.round()}', widget.palette)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                  child: _wideStatTile('码字时间', _hhmmss(s.active), widget.palette)),
+              const SizedBox(width: 8),
+              Expanded(
+                  child: _wideStatTile('空闲时间', _hhmmss(s.idle), widget.palette)),
+            ],
+          ),
+        ],
       ),
     );
   }
